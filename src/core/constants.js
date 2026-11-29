@@ -3,8 +3,7 @@
 //
 // Parameter names are lowercase here; user-supplied keys are lowercased before
 // validation (the API is case-insensitive, so `qInTitle` and `qintitle` are
-// equivalent). The sets mirror the server-side filter mapping and the official
-// Python/PHP clients.
+// equivalent). The sets mirror the server-side filter mapping.
 
 export const BASE_URL = 'https://newsdata.io/api';
 
@@ -222,15 +221,14 @@ export const FILTERS = Object.freeze({
   ],
   // Real-time query registration. The real-time service is v2 only, so these
   // are the v2 filter names. No date or paging filters apply -- a registered
-  // query matches news as it is published. `news_type` is set by
-  // websocketRegister, not by the caller.
+  // query matches news as it is published. `news_type` is not accepted from
+  // the caller: websocketRegister sets it after validation.
   websocket_register: [
     'q', 'q_in_title', 'q_in_meta', 'country', 'exclude_country', 'category',
     'exclude_category', 'language', 'exclude_language', 'source_url',
     'exclude_source_url', 'source_priority', 'timezone', 'content', 'image',
     'video', 'remove_duplicate', 'tag', 'sentiment', 'sentiment_score',
     'region', 'organization', 'creator', 'datatype', 'exclude_field',
-    'news_type',
   ],
   websocket_fetch: [],
   websocket_delete: ['registration_id'],

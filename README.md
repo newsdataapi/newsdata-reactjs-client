@@ -81,6 +81,7 @@ unchanged.
 | `useCountNews(params)` | `/2/count/news` | Aggregate news counts |
 | `useCountMarket(params)` | `/2/count/market` | Aggregate market counts |
 | `useCountCrypto(params)` | `/2/count/crypto` | Aggregate crypto counts |
+| `useNewsStream(registrationId)` | `wss://ws.newsdata.io/ws/event` | Real-time stream ([below](#real-time-news-websocket)) |
 
 v2 renames the filter vocabulary to snake_case and folds the four domain
 filters into two:
@@ -121,7 +122,6 @@ There is no `/2/archive` — `useNews` covers historical news through
 | `useNewsCount(params)` | `/1/count` | Aggregate counts (requires `from_date`, `to_date`) |
 | `useCryptoCount(params)` | `/1/crypto/count` | Aggregate crypto counts |
 | `useMarketCount(params)` | `/1/market/count` | Aggregate market counts |
-| `useNewsStream(registrationId)` | `wss://ws.newsdata.io/ws/event` | Real-time stream ([below](#real-time-news-websocket)) |
 
 Every hook has the same shape:
 
@@ -132,7 +132,9 @@ const { data, error, isLoading, refetch } = useLatestNews(params, options);
 - **`data`** — the API response (`null` until the first fetch resolves)
 - **`error`** — a typed `NewsdataError` (`null` on success)
 - **`isLoading`** — `true` while a request is in flight
-- **`refetch()`** — re-run the request; returns the underlying `Promise`
+- **`refetch()`** — re-run the request; returns the underlying `Promise`. Only
+  the newest request (a refetch or a params change) updates the state, so a
+  slow older response never overwrites newer data.
 
 ### `options`
 
@@ -170,15 +172,29 @@ import { useNewsDataClient, useNewsStream } from 'newsdataapi';
 function BitcoinTicker() {
   const client = useNewsDataClient();
   const [registrationId, setRegistrationId] = useState(null);
+  const [registerError, setRegisterError] = useState(null);
 
   useEffect(() => {
+    let cancelled = false;
     client.websocketRegister({ q: 'bitcoin', language: 'en' })
-      .then(({ results }) => setRegistrationId(results.registration_id));
+      .then(({ results }) => {
+        if (!cancelled) setRegistrationId(results.registration_id);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        // Already registered (a remount, a page reload, StrictMode): the API
+        // answers 409 with the existing id, so reuse it.
+        const existingId = err?.responseBody?.results?.registration_id;
+        if (existingId) setRegistrationId(existingId);
+        else setRegisterError(err);
+      });
+    return () => { cancelled = true; };
   }, [client]);
 
   // A falsy id defers connecting until registration resolves.
   const { articles, error, isConnected } = useNewsStream(registrationId);
 
+  if (registerError) return <p>Could not register: {registerError.message}</p>;
   if (error) return <p>Stream error: {error.message}</p>;
 
   return (
@@ -192,10 +208,17 @@ function BitcoinTicker() {
 }
 ```
 
+Registrations persist on the account — they are not tied to the component —
+and every plan allows only so many. Delete one you no longer need with
+`websocketDelete(registrationId)`.
+
 The hook returns `{ articles, latest, error, isConnected }`. Articles
 accumulate **newest first** and are capped at `maxArticles` (default 100) so a
-long-lived stream can't grow without bound. The connection opens on mount,
+long-lived stream can't grow without bound; switching to another
+`registrationId` starts from an empty list. The connection opens on mount,
 closes on unmount, and reconnects through a capped exponential backoff.
+`isConnected` is `true` while a connection is open and `false` while
+connecting or reconnecting.
 
 ```jsx
 const { articles, latest } = useNewsStream(registrationId, {
@@ -208,12 +231,16 @@ const { articles, latest } = useNewsStream(registrationId, {
 `error` is set for a permanent rejection — bad API key or unknown `registration_id`,
 exhausted API credits, or too many simultaneous devices — which surfaces as `NewsdataWebSocketAuthError` and is **not** retried.
 
-The server always accepts the handshake and then closes with code **1008** when
-the connection is refused, carrying one of three reasons: `invalid credentials
-or registration not found`, `api limit reached`, or `device limit reached` (more
-than 5 devices on one `registration_id`). Every other close code — including
-`1013` (`send timeout`, meaning the client read too slowly) — is transient and
-reconnects.
+When it refuses a connection, the server accepts the handshake, sends one error
+response — `{"status":"error","results":{"message":"…","code":"…"}}` — and
+closes. That response is never added to `articles`: it becomes the error,
+whose `message` is the server's explanation, `code` its error code and
+`responseBody` the whole response. Close code **1008** is permanent; its reason
+is the bare code: `Unauthorized` or `InvalidRequest` (bad key or unknown
+`registration_id`), `ApiLimitExceeded` or `ApiKeyLimitExceeded` (credits used
+up), `DeviceLimitExceeded` (more than 5 devices on one `registration_id`).
+Every other close code — `1011` (server error) and `1013` (the client read too
+slowly) included — is transient and reconnects.
 
 **Each delivered article consumes 1 API credit per connected device.**
 
@@ -243,19 +270,27 @@ Outside React, use the same `NewsDataApiWebSocket` class the hook wraps:
 ```js
 import { NewsDataApiWebSocket } from 'newsdataapi';
 
-const ws = new NewsDataApiWebSocket(client);
+const ws = new NewsDataApiWebSocket(client, {
+  onOpen: () => console.log('connected'),               // optional
+  onClose: ({ code, reason }) => console.log('closed', code, reason), // optional
+});
 for await (const response of ws.stream(registrationId)) {
   console.log(response.results);
 }
 ```
+
+`ws.close()` ends the stream at once, even while it is waiting to reconnect.
 
 ## Provider
 
 Two ways to wire it up:
 
 ```jsx
-// 1. Let the provider construct the client.
-<NewsDataProvider apiKey="..." options={{ timeout: 10_000, maxRetries: 3 }}>
+// 1. Let the provider construct the client. Options defined outside the
+//    component (or with useMemo) keep the same identity on every render.
+const clientOptions = { timeout: 10_000, maxRetries: 3 };
+
+<NewsDataProvider apiKey="..." options={clientOptions}>
   <App />
 </NewsDataProvider>
 
@@ -267,6 +302,12 @@ const client = new NewsDataApiClient(apiKey);
   <App />
 </NewsDataProvider>
 ```
+
+The provider rebuilds the client only when `apiKey` or an option's value
+changes: plain values (`timeout`, `maxRetries`, …) compare by value, so an
+equal inline `options={{ … }}` is safe too; functions and objects (`fetch`,
+`logger`) compare by identity. A rebuilt client refetches every hook and
+reopens every stream.
 
 Anywhere inside the provider you can grab the client directly:
 
@@ -310,9 +351,19 @@ NewsdataError                       (catch-all base)
     └── NewsdataWebSocketAuthError  (policy-violation close 1008)
 ```
 
-Validation errors are thrown **before** the request is sent (no API quota
+Validation errors are raised **before** the request is sent (no API quota
 spent) — e.g. setting `q` and `qInTitle` together, an unsupported parameter
 for that endpoint, or missing `from_date`/`to_date` on a v1 count endpoint.
+They reject the returned promise (with `paginate: true`, the first iteration
+throws them); a client method never throws synchronously.
+
+A 429 that can be waited out is retried: the client sleeps for `Retry-After`
+plus one second (or the exponential backoff when there is no header). When
+`Retry-After` is longer than `retryBackoffMax` (default 60 s) it rejects at
+once with `NewsdataRateLimitError` and `retryAfter` set, leaving the wait to
+you. In the browser, `Retry-After` is readable only if the API exposes it
+through CORS (`Access-Control-Expose-Headers`); otherwise it reads as missing
+and the backoff applies.
 
 A 429 that waiting cannot fix is never retried.
 `NewsdataApiLimitExceededError` means the account's whole credit pool is
@@ -340,6 +391,14 @@ for await (const page of client.latestApi({ q: 'news', paginate: true, maxPages:
   console.log(page.results.length);
 }
 ```
+
+## Upgrading from 1.x
+
+2.0.0 changed the default `baseUrl` from `https://newsdata.io/api/1/` to
+`https://newsdata.io/api`: endpoint paths now carry the API version
+(`1/latest`, `2/news`, …). If you passed `baseUrl: 'https://newsdata.io/api/1/'`
+(or a proxy URL ending in `/1/`), drop the `/1` — the old value now produces
+`…/1/1/latest` and a 404.
 
 ## Development
 

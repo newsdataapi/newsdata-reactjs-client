@@ -9,7 +9,8 @@
 //   isLoading  — true while a request is in flight (and before the first one
 //                resolves; false once disabled)
 //   refetch()  — re-run the request; returns the same promise the underlying
-//                method returns, so you can `await` it
+//                method returns, so you can `await` it. Only the newest
+//                request (refetch or param change) updates the state.
 //
 // `options.enabled` (default true) defers fetching, useful when params aren't
 // ready yet (e.g. waiting on user input). When false, no request is made and
@@ -84,22 +85,38 @@ export function useNewsDataQuery(methodName, params, options) {
     isLoading: enabled,
   });
 
-  const refetch = useCallback(() => {
-    if (typeof client[methodName] !== 'function') {
-      const err = new Error(`Client has no method ${methodName}`);
-      setState({ data: null, error: err, isLoading: false });
-      return Promise.reject(err);
+  // Every request (mount, param change, refetch) takes the next id; only the
+  // newest may set state, so a slow older response can never overwrite the
+  // result of a newer one.
+  const requestIdRef = useRef(0);
+
+  const run = useCallback((requestId) => {
+    const isLatest = () => requestId === requestIdRef.current;
+    let promise;
+    try {
+      if (typeof client[methodName] !== 'function') {
+        throw new Error(`Client has no method ${methodName}`);
+      }
+      promise = Promise.resolve(client[methodName](paramsRef.current));
+    } catch (error) {
+      // A client that throws synchronously must not leave isLoading stuck.
+      if (isLatest()) setState({ data: null, error, isLoading: false });
+      return Promise.reject(error);
     }
     setState((s) => ({ ...s, isLoading: true, error: null }));
-    const promise = client[methodName](paramsRef.current);
     promise.then(
-      (data) => setState({ data, error: null, isLoading: false }),
-      (error) => setState({ data: null, error, isLoading: false }),
+      (data) => { if (isLatest()) setState({ data, error: null, isLoading: false }); },
+      (error) => { if (isLatest()) setState({ data: null, error, isLoading: false }); },
     );
     return promise;
-    // paramsKey isn't in deps because we read params via ref; refetch is
-    // stable across re-renders unless the client or methodName changes.
   }, [client, methodName]);
+
+  // paramsKey isn't in deps because run reads params via ref; refetch is
+  // stable across re-renders unless the client or methodName changes.
+  const refetch = useCallback(() => {
+    requestIdRef.current += 1;
+    return run(requestIdRef.current);
+  }, [run]);
 
   useEffect(() => {
     if (!enabled) {
@@ -107,26 +124,25 @@ export function useNewsDataQuery(methodName, params, options) {
       return undefined;
     }
 
-    let cancelled = false;
+    requestIdRef.current += 1;
+    const requestId = requestIdRef.current;
     setState((s) => ({ ...s, isLoading: true, error: null }));
 
-    Promise.resolve()
-      .then(() => client[methodName](paramsRef.current))
-      .then(
-        (data) => {
-          if (!cancelled) setState({ data, error: null, isLoading: false });
-        },
-        (error) => {
-          if (!cancelled) setState({ data: null, error, isLoading: false });
-        },
-      );
+    // Deferred so that a run whose cleanup has already happened — StrictMode's
+    // discarded first mount, or params that changed again — sends nothing.
+    Promise.resolve().then(() => {
+      if (requestId !== requestIdRef.current) return;
+      // run() records the outcome in state; this copy of the promise is unused.
+      run(requestId).catch(() => {});
+    });
 
     return () => {
-      cancelled = true;
+      // Whatever this run started is stale from here on.
+      requestIdRef.current += 1;
     };
     // paramsKey makes the effect re-run on param changes; the ref keeps the
     // actual object available without including it in deps.
-  }, [client, methodName, paramsKey, enabled]);
+  }, [run, paramsKey, enabled]);
 
   return { ...state, refetch };
 }

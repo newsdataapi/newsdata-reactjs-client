@@ -33,9 +33,15 @@ export interface NewsdataResponse {
 export interface ClientOptions {
   /** API root without a version segment; default https://newsdata.io/api */
   baseUrl?: string;
+  /** Per-request timeout in ms, reading the response body included. */
   timeout?: number;
   maxRetries?: number;
   retryBackoff?: number;
+  /**
+   * Cap on a single backoff, in ms (default 60 000). A 429 whose Retry-After
+   * is longer rejects at once with `NewsdataRateLimitError` (`retryAfter`
+   * set); a shorter one is waited out, plus one second.
+   */
   retryBackoffMax?: number;
   paginationDelay?: number;
   maxResult?: number;
@@ -49,18 +55,41 @@ export interface ClientOptions {
   };
 }
 
-type EndpointResult =
-  | Promise<NewsdataResponse>
-  | AsyncGenerator<NewsdataResponse, void, unknown>;
+/** `paginate: true`: the call returns an async generator, one response per page. */
+type PaginateParams = EndpointParams & { paginate: true };
+/** A single request or `scroll: true`: the call returns a promise. */
+type SingleParams = EndpointParams & { paginate?: false };
+type PageGenerator = AsyncGenerator<NewsdataResponse, void, unknown>;
+/** When `paginate` is only known at runtime. */
+type EndpointResult = Promise<NewsdataResponse> | PageGenerator;
 
+/**
+ * Endpoint methods return `Promise<NewsdataResponse>`, or an async generator
+ * with `paginate: true`. Validation errors reject the promise (or are thrown
+ * by the generator's first `next()`); they are never thrown synchronously.
+ */
 export class NewsDataApiClient {
   constructor(apiKey: string, options?: ClientOptions);
+  latestApi(params: PaginateParams): PageGenerator;
+  latestApi(params?: SingleParams): Promise<NewsdataResponse>;
   latestApi(params?: EndpointParams): EndpointResult;
+  archiveApi(params: PaginateParams): PageGenerator;
+  archiveApi(params?: SingleParams): Promise<NewsdataResponse>;
   archiveApi(params?: EndpointParams): EndpointResult;
+  cryptoApi(params: PaginateParams): PageGenerator;
+  cryptoApi(params?: SingleParams): Promise<NewsdataResponse>;
   cryptoApi(params?: EndpointParams): EndpointResult;
+  marketApi(params: PaginateParams): PageGenerator;
+  marketApi(params?: SingleParams): Promise<NewsdataResponse>;
   marketApi(params?: EndpointParams): EndpointResult;
+  countApi(params: PaginateParams): PageGenerator;
+  countApi(params?: SingleParams): Promise<NewsdataResponse>;
   countApi(params?: EndpointParams): EndpointResult;
+  cryptoCountApi(params: PaginateParams): PageGenerator;
+  cryptoCountApi(params?: SingleParams): Promise<NewsdataResponse>;
   cryptoCountApi(params?: EndpointParams): EndpointResult;
+  marketCountApi(params: PaginateParams): PageGenerator;
+  marketCountApi(params?: SingleParams): Promise<NewsdataResponse>;
   marketCountApi(params?: EndpointParams): EndpointResult;
   sourcesApi(params?: EndpointParams): Promise<NewsdataResponse>;
 
@@ -69,11 +98,23 @@ export class NewsDataApiClient {
    * `exclude_country`, `source_priority`, `content`, `remove_duplicate`, …)
    * and `source_url` / `exclude_source_url` replace the four domain filters.
    */
+  news(params: PaginateParams): PageGenerator;
+  news(params?: SingleParams): Promise<NewsdataResponse>;
   news(params?: EndpointParams): EndpointResult;
+  market(params: PaginateParams): PageGenerator;
+  market(params?: SingleParams): Promise<NewsdataResponse>;
   market(params?: EndpointParams): EndpointResult;
+  crypto(params: PaginateParams): PageGenerator;
+  crypto(params?: SingleParams): Promise<NewsdataResponse>;
   crypto(params?: EndpointParams): EndpointResult;
+  countNews(params: PaginateParams): PageGenerator;
+  countNews(params?: SingleParams): Promise<NewsdataResponse>;
   countNews(params?: EndpointParams): EndpointResult;
+  countMarket(params: PaginateParams): PageGenerator;
+  countMarket(params?: SingleParams): Promise<NewsdataResponse>;
   countMarket(params?: EndpointParams): EndpointResult;
+  countCrypto(params: PaginateParams): PageGenerator;
+  countCrypto(params?: SingleParams): Promise<NewsdataResponse>;
   countCrypto(params?: EndpointParams): EndpointResult;
   sources(params?: EndpointParams): Promise<NewsdataResponse>;
 
@@ -101,6 +142,10 @@ export interface WebSocketOptions {
   openTimeout?: number;
   /** WebSocket implementation; defaults to the browser's global. */
   WebSocket?: new (url: string) => unknown;
+  /** Called each time a connection opens (the handshake succeeded). */
+  onOpen?: () => void;
+  /** Called each time a connection closes or fails, before any reconnect wait. */
+  onClose?: (info: { code: number | null; reason: string }) => void;
 }
 
 /**
@@ -147,7 +192,15 @@ export class NewsdataNetworkError extends NewsdataError {
 }
 export class NewsdataWebSocketError extends NewsdataError {
   cause?: Error;
+  /**
+   * The error response the server sent before closing
+   * (`{ status: 'error', results: { message, code } }`), or null.
+   */
+  responseBody: object | null;
+  /** The server's error code, e.g. 'Unauthorized' or 'ServerError', or null. */
+  code: string | null;
 }
+/** A permanent rejection (close 1008); `message` is the server's explanation. */
 export class NewsdataWebSocketAuthError extends NewsdataWebSocketError {}
 
 // ---- React layer --------------------------------------------------------
@@ -226,7 +279,7 @@ export interface UseNewsStreamResult {
   latest: object | null;
   /** A permanent rejection or, with `reconnect: false`, a stream error. */
   error: Error | null;
-  /** True once the first response has arrived on the current connection. */
+  /** True while a socket is open; false while connecting or reconnecting. */
   isConnected: boolean;
 }
 

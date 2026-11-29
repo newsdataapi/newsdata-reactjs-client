@@ -1,5 +1,4 @@
-// Client-side parameter validation and normalization, mirroring the official
-// Python/PHP clients:
+// Client-side parameter validation and normalization, before a request is sent:
 //   - keys are lowercased (the API is case-insensitive);
 //   - null/undefined values are dropped;
 //   - arrays are comma-joined; booleans become '1' / '0';
@@ -52,20 +51,12 @@ export function validateParams(endpoint, params = {}, rawQuery = null) {
         'rawQuery',
       );
     }
-    return parseRawQuery(rawQuery, allowed);
+    const values = parseRawQuery(rawQuery, allowed);
+    requireDateRange(endpoint, values);
+    return values;
   }
 
-  // Count endpoints require an explicit date range.
-  if (REQUIRES_DATE_RANGE.includes(endpoint)) {
-    for (const required of ['from_date', 'to_date']) {
-      if (lowered[required] === undefined || lowered[required] === '') {
-        throw new NewsdataValidationError(
-          `${required} is required for the ${endpoint} endpoint`,
-          required,
-        );
-      }
-    }
-  }
+  requireDateRange(endpoint, lowered);
 
   checkMutex(lowered);
 
@@ -87,6 +78,22 @@ export function validateParams(endpoint, params = {}, rawQuery = null) {
     validated[param] = coerce(param, value);
   }
   return validated;
+}
+
+/**
+ * Count endpoints require an explicit date range, whether the dates are
+ * passed as parameters or inside rawQuery.
+ */
+function requireDateRange(endpoint, values) {
+  if (!REQUIRES_DATE_RANGE.includes(endpoint)) return;
+  for (const required of ['from_date', 'to_date']) {
+    if (values[required] === undefined || values[required] === '') {
+      throw new NewsdataValidationError(
+        `${required} is required for the ${endpoint} endpoint`,
+        required,
+      );
+    }
+  }
 }
 
 function checkMutex(params) {

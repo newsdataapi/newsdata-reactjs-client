@@ -65,6 +65,24 @@ test('count with dates is accepted', () => {
   );
 });
 
+test('a count rawQuery must carry both dates', () => {
+  assert.throws(
+    () => validateParams('count', {}, 'q=x&from_date=2024-01-01'),
+    (err) => err instanceof NewsdataValidationError && err.param === 'to_date',
+  );
+  assert.throws(
+    () => validateParams('crypto_count', {}, 'coin=btc'),
+    (err) => err instanceof NewsdataValidationError && err.param === 'from_date',
+  );
+});
+
+test('a count rawQuery with both dates is accepted', () => {
+  assert.deepEqual(
+    validateParams('market_count', {}, 'q=x&from_date=2024-01-01&to_date=2024-01-02'),
+    { q: 'x', from_date: '2024-01-01', to_date: '2024-01-02' },
+  );
+});
+
 test('rawQuery is parsed and validated', () => {
   assert.deepEqual(
     validateParams('latest', {}, 'q=foo&country=us'),

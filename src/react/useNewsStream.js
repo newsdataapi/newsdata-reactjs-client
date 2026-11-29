@@ -5,9 +5,12 @@
 // The hook owns the connection for the lifetime of the component: it opens on
 // mount (once `registrationId` is set), closes on unmount, and reconnects
 // through the same capped exponential backoff the core client uses.
+// `isConnected` is true while a socket is open and false while connecting or
+// reconnecting.
 //
 // Articles accumulate newest-first and are capped at `maxArticles` so a
-// long-lived stream cannot grow without bound.
+// long-lived stream cannot grow without bound. Changing `registrationId`
+// starts from an empty list.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { NewsDataApiWebSocket } from '../core/websocket.js';
@@ -35,7 +38,7 @@ const DEFAULT_MAX_ARTICLES = 100;
  *   articles: object[],
  *   latest: object|null,
  *   error: Error|null,
- *   isConnected: boolean,
+ *   isConnected: boolean,  true while a socket is open
  * }}
  */
 export function useNewsStream(registrationId, options) {
@@ -50,6 +53,14 @@ export function useNewsStream(registrationId, options) {
   const [articles, setArticles] = useState([]);
   const [error, setError] = useState(null);
   const [isConnected, setIsConnected] = useState(false);
+
+  // A different registrationId is a different query: drop the previous
+  // query's articles in the same render that switches the id.
+  const [streamedId, setStreamedId] = useState(registrationId);
+  if (streamedId !== registrationId) {
+    setStreamedId(registrationId);
+    setArticles([]);
+  }
 
   // Read the cap from a ref so raising it doesn't tear down the connection.
   const maxArticlesRef = useRef(maxArticles);
@@ -70,13 +81,17 @@ export function useNewsStream(registrationId, options) {
     let cancelled = false;
     setError(null);
 
-    const ws = new NewsDataApiWebSocket(client, socketOptions);
+    const ws = new NewsDataApiWebSocket(client, {
+      ...socketOptions,
+      // Connected while a socket is open; false while (re)connecting.
+      onOpen: () => { if (!cancelled) setIsConnected(true); },
+      onClose: () => { if (!cancelled) setIsConnected(false); },
+    });
 
     (async () => {
       try {
         for await (const response of ws.stream(registrationId)) {
           if (cancelled) break;
-          setIsConnected(true);
           const incoming = Array.isArray(response.results) ? response.results : [];
           if (incoming.length === 0) continue;
           setArticles((prev) => [...incoming, ...prev].slice(0, maxArticlesRef.current));

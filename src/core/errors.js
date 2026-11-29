@@ -100,11 +100,18 @@ export class NewsdataWebSocketError extends NewsdataError {
   /**
    * @param {string} message
    * @param {Error|null} [cause] The underlying error.
+   * @param {object} [details]
+   * @param {object|null} [details.responseBody] The error response the server
+   *   sent before closing ({status:"error", results:{message, code}}), if any.
+   * @param {string|null} [details.code] The server's error code, e.g.
+   *   "Unauthorized" or "ServerError".
    */
-  constructor(message, cause = null) {
+  constructor(message, cause = null, { responseBody = null, code = null } = {}) {
     super(message);
     this.name = 'NewsdataWebSocketError';
     if (cause) this.cause = cause;
+    this.responseBody = responseBody;
+    this.code = code;
   }
 }
 
@@ -114,8 +121,8 @@ export class NewsdataWebSocketError extends NewsdataError {
  * exhausted quota. Never retried, regardless of the `reconnect` setting.
  */
 export class NewsdataWebSocketAuthError extends NewsdataWebSocketError {
-  constructor(message, cause = null) {
-    super(message, cause);
+  constructor(message, cause = null, details = {}) {
+    super(message, cause, details);
     this.name = 'NewsdataWebSocketAuthError';
   }
 }

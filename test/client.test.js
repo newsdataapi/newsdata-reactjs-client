@@ -1,7 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { NewsDataApiClient, redactApiKey } from '../src/core/client.js';
-import { NewsdataAuthError, NewsdataRateLimitError } from '../src/core/errors.js';
+import {
+  NewsdataAuthError,
+  NewsdataNetworkError,
+  NewsdataRateLimitError,
+  NewsdataValidationError,
+} from '../src/core/errors.js';
 
 function mockResponse(status, body, headers = {}) {
   return {
@@ -166,4 +171,115 @@ test('429 without a quota code still retries', async () => {
   const res = await client.latestApi({ q: 'x' });
   assert.equal(res.results[0].title, 'recovered');
   assert.equal(fetchStub.calls.length, 2);
+});
+
+/** Settle `promise`, or reject after `ms` so a hang fails the test instead of stalling it. */
+function within(ms, promise) {
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`still pending after ${ms}ms`)), ms);
+  });
+  return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
+}
+
+// ---- 429 Retry-After --------------------------------------------------------
+
+test('429 with a Retry-After longer than retryBackoffMax rejects at once', async () => {
+  const fetchStub = stubFetch([
+    mockResponse(
+      429,
+      { status: 'error', results: { message: 'slow down', code: 'RateLimitExceeded' } },
+      { 'retry-after': '615' },
+    ),
+    mockResponse(200, ok([{ title: 'too late' }])),
+  ]);
+  // Default retryBackoffMax: 60 s.
+  const client = new NewsDataApiClient('key', { fetch: fetchStub });
+
+  const started = Date.now();
+  await assert.rejects(within(2_000, client.latestApi({ q: 'x' })), (err) => {
+    assert.ok(err instanceof NewsdataRateLimitError, `got ${err.name}: ${err.message}`);
+    assert.equal(err.retryAfter, 615);
+    return true;
+  });
+  assert.equal(fetchStub.calls.length, 1, 'the 615 s wait is left to the caller');
+  assert.ok(Date.now() - started < 1_000);
+});
+
+test('429 with Retry-After 0 waits one second before retrying', async () => {
+  const fetchStub = stubFetch([
+    mockResponse(429, { status: 'error' }, { 'retry-after': '0' }),
+    mockResponse(200, ok([{ title: 'recovered' }])),
+  ]);
+  const client = new NewsDataApiClient('key', { fetch: fetchStub });
+
+  const started = Date.now();
+  const res = await client.latestApi({ q: 'x' });
+  const waited = Date.now() - started;
+  assert.equal(res.results[0].title, 'recovered');
+  assert.equal(fetchStub.calls.length, 2);
+  assert.ok(waited >= 990, `retried after ${waited}ms; Retry-After + 1 s expected`);
+});
+
+// ---- the timeout covers the response body ---------------------------------
+
+test('a response body that never arrives times out as a network error', async () => {
+  const fetchStub = stubFetch([
+    { status: 200, headers: new Headers(), text: () => new Promise(() => {}) },
+  ]);
+  const client = new NewsDataApiClient('key', { fetch: fetchStub, timeout: 50, maxRetries: 1 });
+
+  await assert.rejects(within(2_000, client.latestApi({ q: 'x' })), (err) => {
+    assert.ok(err instanceof NewsdataNetworkError, `got ${err.name}: ${err.message}`);
+    return true;
+  });
+});
+
+test('a failed body read is retried, then reported as a network error', async () => {
+  const broken = () => ({
+    status: 200,
+    headers: new Headers(),
+    text: async () => { throw new TypeError('terminated'); },
+  });
+  const fetchStub = stubFetch([broken, broken]);
+  const client = new NewsDataApiClient('key', { fetch: fetchStub, maxRetries: 2, retryBackoff: 1 });
+
+  await assert.rejects(client.latestApi({ q: 'x' }), (err) => {
+    assert.ok(err instanceof NewsdataNetworkError, `got ${err.name}: ${err.message}`);
+    assert.match(err.message, /terminated/);
+    return true;
+  });
+  assert.equal(fetchStub.calls.length, 2, 'the failed body read should be retried');
+});
+
+// ---- validation errors reject; they are never thrown synchronously --------
+
+test('validation errors reject the returned promise instead of throwing', async () => {
+  const fetchStub = stubFetch([]);
+  const client = new NewsDataApiClient('key', { fetch: fetchStub });
+  const calls = {
+    'news size=abc': () => client.news({ size: 'abc' }),
+    'latestApi mutex': () => client.latestApi({ q: 'a', qInTitle: 'b' }),
+    'countApi without dates': () => client.countApi({ q: 'x' }),
+    'scroll mode': () => client.news({ size: 'abc', scroll: true }),
+    'sources unknown param': () => client.sources({ bogus: 'x' }),
+    'sourcesApi unknown param': () => client.sourcesApi({ bogus: 'x' }),
+    'websocketRegister date filter': () => client.websocketRegister({ from_date: '2026-01-01' }),
+    'websocketDelete empty id': () => client.websocketDelete(''),
+  };
+  for (const [name, call] of Object.entries(calls)) {
+    let promise;
+    assert.doesNotThrow(() => { promise = call(); }, `${name} threw synchronously`);
+    await assert.rejects(promise, NewsdataValidationError, name);
+  }
+  assert.equal(fetchStub.calls.length, 0, 'nothing may be sent');
+});
+
+test('in paginate mode a validation error is thrown by the first next()', async () => {
+  const client = new NewsDataApiClient('key', { fetch: stubFetch([]) });
+  for (const params of [{ size: 'abc', paginate: true }, { scroll: true, paginate: true }]) {
+    let pages;
+    assert.doesNotThrow(() => { pages = client.news(params); });
+    await assert.rejects(pages.next(), NewsdataValidationError);
+  }
 });

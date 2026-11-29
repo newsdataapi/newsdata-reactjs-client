@@ -91,10 +91,12 @@ export class NewsDataApiClient {
    * @param {string} apiKey
    * @param {object} [options]
    * @param {string} [options.baseUrl]
-   * @param {number} [options.timeout]            Per-request timeout (ms).
+   * @param {number} [options.timeout]            Per-request timeout (ms), body read included.
    * @param {number} [options.maxRetries]         Total attempts (1 = no retry).
    * @param {number} [options.retryBackoff]       Base backoff (ms).
-   * @param {number} [options.retryBackoffMax]    Cap on a single backoff (ms).
+   * @param {number} [options.retryBackoffMax]    Cap on a single backoff (ms). A 429 whose
+   *   Retry-After is longer rejects at once with NewsdataRateLimitError (retryAfter set);
+   *   a shorter one is waited out, plus one second.
    * @param {number} [options.paginationDelay]    Delay between pages (ms).
    * @param {number} [options.maxResult]          Default cap for scroll mode.
    * @param {number} [options.maxPages]           Default cap for paginate mode.
@@ -153,7 +155,7 @@ export class NewsDataApiClient {
    * Single-page endpoint; scroll / paginate are not supported.
    * @returns {Promise<object>}
    */
-  sourcesApi(params = {}) {
+  async sourcesApi(params = {}) {
     const { rawQuery = null, ...rest } = params;
     const validated = validateParams('sources', rest, rawQuery);
     return this.#request('sources', validated);
@@ -190,7 +192,7 @@ export class NewsDataApiClient {
    * Single-page endpoint; scroll / paginate are not supported.
    * @returns {Promise<object>}
    */
-  sources(params = {}) {
+  async sources(params = {}) {
     const { rawQuery = null, ...rest } = params;
     const validated = validateParams('sources_v2', rest, rawQuery);
     return this.#request('sources_v2', validated);
@@ -213,7 +215,7 @@ export class NewsDataApiClient {
    * `err.responseBody.results.registration_id`.
    * @returns {Promise<object>}
    */
-  websocketRegister(params = {}) {
+  async websocketRegister(params = {}) {
     const { rawQuery = null, ...rest } = params;
     const validated = validateParams('websocket_register', rest, rawQuery);
     validated.news_type = WS_NEWS_TYPE;
@@ -237,7 +239,7 @@ export class NewsDataApiClient {
    * @param {string} registrationId
    * @returns {Promise<object>}
    */
-  websocketDelete(registrationId) {
+  async websocketDelete(registrationId) {
     if (typeof registrationId !== 'string' || registrationId === '') {
       throw new NewsdataValidationError(
         'registrationId must be a non-empty string',
@@ -269,6 +271,10 @@ export class NewsDataApiClient {
    * Returns a Promise for single & scroll modes, or an async generator when
    * `paginate: true`. `v2` selects the v2 response keys (`total_results` /
    * `next_page`) for the multi-page modes.
+   *
+   * Validation errors are reported the way the call's result is consumed: a
+   * rejected promise, or (paginate) the generator's first `next()` — never a
+   * synchronous throw before the caller holds anything to attach a handler to.
    */
   #dispatch(endpoint, params, isCount = false, v2 = false) {
     const {
@@ -280,10 +286,15 @@ export class NewsDataApiClient {
       ...rest
     } = params;
 
-    if (scroll && paginate) {
-      throw new NewsdataValidationError('scroll and paginate are mutually exclusive');
+    let validated;
+    try {
+      if (scroll && paginate) {
+        throw new NewsdataValidationError('scroll and paginate are mutually exclusive');
+      }
+      validated = validateParams(endpoint, rest, rawQuery);
+    } catch (err) {
+      return paginate ? failOnFirstNext(err) : Promise.reject(err);
     }
-    const validated = validateParams(endpoint, rest, rawQuery);
 
     if (paginate) {
       return this.#paginate(endpoint, validated, maxPages ?? this.#maxPages, isCount, v2);
@@ -324,14 +335,28 @@ export class NewsDataApiClient {
       this.#log('info', `${method} ${logUrl} (attempt ${attempt}/${this.#maxRetries})`);
 
       let res;
+      let text;
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), this.#timeout);
+      // The timeout covers the whole exchange, body included. Racing it (on
+      // top of aborting) bounds the body read even when a fetch
+      // implementation ignores the abort signal while the body streams in.
+      let timer;
+      const timedOut = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`request timed out after ${this.#timeout}ms`));
+          controller.abort();
+        }, this.#timeout);
+      });
       try {
-        res = await this.#fetch(fullUrl, {
-          method,
-          headers: { Accept: 'application/json' },
-          signal: controller.signal,
-        });
+        res = await Promise.race([
+          this.#fetch(fullUrl, {
+            method,
+            headers: { Accept: 'application/json' },
+            signal: controller.signal,
+          }),
+          timedOut,
+        ]);
+        text = await Promise.race([res.text(), timedOut]);
       } catch (err) {
         if (attempt >= this.#maxRetries) {
           throw new NewsdataNetworkError(
@@ -347,7 +372,6 @@ export class NewsDataApiClient {
       }
 
       const status = res.status;
-      const text = await res.text();
       let body;
       try {
         body = text === '' ? null : JSON.parse(text);
@@ -376,15 +400,19 @@ export class NewsDataApiClient {
         // A 429 covers a burst limit, a rate limit, and exhausted API
         // credits. Only the first two are worth retrying.
         const QuotaError = quotaExhaustedError(body);
-        if (QuotaError !== null || attempt >= this.#maxRetries) {
+        // A wait longer than retryBackoffMax is left to the caller.
+        const waitTooLong = retryAfter !== null && retryAfter > this.#retryBackoffMax;
+        if (QuotaError !== null || attempt >= this.#maxRetries || waitTooLong) {
           const ErrorClass = QuotaError ?? NewsdataRateLimitError;
           throw new ErrorClass(
             this.#errorMessage(body, status), 429, asObject(body),
             retryAfter === null ? null : Math.round(retryAfter / 1000),
           );
         }
-        const wait = retryAfter ?? this.#backoff(attempt);
-        this.#log('warn', `429 rate limit; sleeping ${wait}ms`);
+        // Retry-After is in whole seconds: one second more keeps the retry
+        // from arriving just before the limit resets.
+        const wait = retryAfter !== null ? retryAfter + 1000 : this.#backoff(attempt);
+        this.#log('warn', `429 rate limit (attempt ${attempt}/${this.#maxRetries}); sleeping ${wait}ms`);
         await sleep(wait);
         continue;
       }
@@ -498,4 +526,10 @@ export class NewsDataApiClient {
 
 function asObject(body) {
   return body && typeof body === 'object' && !Array.isArray(body) ? body : null;
+}
+
+/** An async generator whose first `next()` rejects with `err` (paginate mode). */
+// eslint-disable-next-line require-yield
+async function* failOnFirstNext(err) {
+  throw err;
 }

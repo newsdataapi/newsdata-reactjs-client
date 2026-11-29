@@ -92,7 +92,7 @@ test('v2 accepts the snake_case vocabulary', async () => {
   assert.match(url, /exclude_field=description/);
 });
 
-test('v2 rejects the v1 spellings it replaced', () => {
+test('v2 rejects the v1 spellings it replaced', async () => {
   const client = new NewsDataApiClient('key', { fetch: stubFetch([]) });
   for (const params of [
     { qInTitle: 'x' },
@@ -102,8 +102,8 @@ test('v2 rejects the v1 spellings it replaced', () => {
     { full_content: true },
     { removeduplicate: true },
   ]) {
-    assert.throws(
-      () => client.news(params),
+    await assert.rejects(
+      client.news(params),
       NewsdataValidationError,
       `${Object.keys(params)[0]} should not be a v2 filter`,
     );
@@ -117,18 +117,18 @@ test('v1 still accepts the v1 spellings', async () => {
   assert.match(fetchStub.calls[0], /qintitle=x/);
 });
 
-test('source_url and exclude_source_url are mutually exclusive', () => {
+test('source_url and exclude_source_url are mutually exclusive', async () => {
   const client = new NewsDataApiClient('key', { fetch: stubFetch([]) });
-  assert.throws(
-    () => client.news({ source_url: 'a.com', exclude_source_url: 'b.com' }),
+  await assert.rejects(
+    client.news({ source_url: 'a.com', exclude_source_url: 'b.com' }),
     NewsdataValidationError,
   );
 });
 
-test('v2 q / q_in_title / q_in_meta are mutually exclusive', () => {
+test('v2 q / q_in_title / q_in_meta are mutually exclusive', async () => {
   const client = new NewsDataApiClient('key', { fetch: stubFetch([]) });
-  assert.throws(
-    () => client.news({ q: 'a', q_in_title: 'b' }),
+  await assert.rejects(
+    client.news({ q: 'a', q_in_title: 'b' }),
     NewsdataValidationError,
   );
 });
@@ -190,8 +190,8 @@ test('rawQuery on a v2 method is checked against the v2 keyset', async () => {
   await client.news({ rawQuery: 'q_in_title=tesla&source_url=bbc.com' });
   assert.match(fetchStub.calls[0], /q_in_title=tesla/);
 
-  assert.throws(
-    () => client.news({ rawQuery: 'qInTitle=tesla' }),
+  await assert.rejects(
+    client.news({ rawQuery: 'qInTitle=tesla' }),
     NewsdataValidationError,
   );
 });
@@ -274,18 +274,18 @@ test('excludedomainurl is accepted on the v1 endpoints that take it', async () =
   }
 });
 
-test('excludedomainurl joins the v1 domain mutex group', () => {
+test('excludedomainurl joins the v1 domain mutex group', async () => {
   const client = new NewsDataApiClient('key', { fetch: stubFetch([]) });
-  assert.throws(
-    () => client.latestApi({ domain: 'a.com', excludedomainurl: 'b.com' }),
+  await assert.rejects(
+    client.latestApi({ domain: 'a.com', excludedomainurl: 'b.com' }),
     NewsdataValidationError,
   );
 });
 
-test('excludedomainurl is not a sources filter', () => {
+test('excludedomainurl is not a sources filter', async () => {
   const client = new NewsDataApiClient('key', { fetch: stubFetch([]) });
-  assert.throws(
-    () => client.sourcesApi({ excludedomainurl: 'bbc.com' }),
+  await assert.rejects(
+    client.sourcesApi({ excludedomainurl: 'bbc.com' }),
     NewsdataValidationError,
   );
 });
