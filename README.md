@@ -14,11 +14,13 @@
 </div>
 
 Official **React hooks SDK** for the [Newsdata.io](https://newsdata.io) News
-API. Drop-in `useNews`, `useLatestNews`, `useArchiveNews`, `useCryptoNews`,
-`useMarketNews`, `useNewsCount`, … hooks plus a `<NewsDataProvider>` to share
-one client. Built on the same proven core as the Node client — validation,
-typed errors, retries with exponential backoff — and ships first-class
-TypeScript definitions.
+API. Drop-in API v2 hooks — `useNews`, `useMarket`, `useCrypto`, `useSources`,
+`useCountNews`, … and `useNewsStream` for real-time news — plus a
+`<NewsDataProvider>` to share one client; the v1 hooks are still included.
+Built on a proven core — validation, typed errors, retries with exponential
+backoff — and ships TypeScript definitions. Response `results` is typed
+`unknown` and stream articles `object`, so in TypeScript cast or narrow them
+to your article shape.
 
 Zero runtime dependencies, no build step, React 18+ as a peer dependency.
 
@@ -33,10 +35,10 @@ npm install react
 ## Quickstart
 
 ```jsx
-import { NewsDataProvider, useLatestNews } from 'newsdataapi';
+import { NewsDataProvider, useNews } from 'newsdataapi';
 
 function Headlines() {
-  const { data, error, isLoading } = useLatestNews({
+  const { data, error, isLoading } = useNews({
     q: 'bitcoin',
     country: ['us', 'gb'],
     language: 'en',
@@ -48,8 +50,8 @@ function Headlines() {
   return (
     <ul>
       {data.results.map((article) => (
-        <li key={article.article_id}>
-          <a href={article.link}>{article.title}</a>
+        <li key={article.id}>
+          <a href={article.url}>{article.title}</a>
         </li>
       ))}
     </ul>
@@ -58,12 +60,23 @@ function Headlines() {
 
 export default function App() {
   return (
-    <NewsDataProvider apiKey={process.env.REACT_APP_NEWSDATA_API_KEY}>
+    <NewsDataProvider apiKey={import.meta.env.VITE_NEWSDATA_API_KEY}>
       <Headlines />
     </NewsDataProvider>
   );
 }
 ```
+
+The key comes from a Vite env variable: put `VITE_NEWSDATA_API_KEY=…` in
+`.env.local`, which the Vite template keeps out of git. In Next.js, use
+`process.env.NEXT_PUBLIC_NEWSDATA_API_KEY` instead. Either way the value is
+built into the page's JavaScript, so anyone who loads the page can read the
+key. Without a key, `NewsDataProvider` throws a `NewsdataValidationError`
+while rendering.
+
+In a Next.js App Router project, pages and layouts are Server Components by
+default, and hooks and context need a Client Component: put `'use client'` at
+the top of this file, before the imports.
 
 ## Hooks
 
@@ -78,9 +91,9 @@ unchanged.
 | `useMarket(params)` | `/2/market` | Market / financial news |
 | `useCrypto(params)` | `/2/crypto` | Cryptocurrency news |
 | `useSources(params)` | `/2/sources` | Available sources (single page) |
-| `useCountNews(params)` | `/2/count/news` | Aggregate news counts |
-| `useCountMarket(params)` | `/2/count/market` | Aggregate market counts |
-| `useCountCrypto(params)` | `/2/count/crypto` | Aggregate crypto counts |
+| `useCountNews(params)` | `/2/count/news` | News counts per time interval (overall count in `total_results`) |
+| `useCountMarket(params)` | `/2/count/market` | Market counts per time interval (overall count in `total_results`) |
+| `useCountCrypto(params)` | `/2/count/crypto` | Crypto counts per time interval (overall count in `total_results`) |
 | `useNewsStream(registrationId)` | `wss://ws.newsdata.io/ws/event` | Real-time stream ([below](#real-time-news-websocket)) |
 
 v2 renames the filter vocabulary to snake_case and folds the four domain
@@ -110,23 +123,12 @@ const { data, error, isLoading } = useNews({
 There is no `/2/archive` — `useNews` covers historical news through
 `from_date` / `to_date`.
 
-### v1
-
-| Hook | Endpoint | Notes |
-|------|----------|-------|
-| `useLatestNews(params)` | `/1/latest` | Real-time news |
-| `useArchiveNews(params)` | `/1/archive` | Historical news |
-| `useNewsSources(params)` | `/1/sources` | Available sources (single page) |
-| `useCryptoNews(params)` | `/1/crypto` | Cryptocurrency news |
-| `useMarketNews(params)` | `/1/market` | Market / financial news |
-| `useNewsCount(params)` | `/1/count` | Aggregate counts (requires `from_date`, `to_date`) |
-| `useCryptoCount(params)` | `/1/crypto/count` | Aggregate crypto counts |
-| `useMarketCount(params)` | `/1/market/count` | Aggregate market counts |
+### Hook shape
 
 Every hook has the same shape:
 
 ```ts
-const { data, error, isLoading, refetch } = useLatestNews(params, options);
+const { data, error, isLoading, refetch } = useNews(params, options);
 ```
 
 - **`data`** — the API response (`null` until the first fetch resolves)
@@ -136,10 +138,28 @@ const { data, error, isLoading, refetch } = useLatestNews(params, options);
   the newest request (a refetch or a params change) updates the state, so a
   slow older response never overwrites newer data.
 
+A hook makes one request; the news and count hooks also take `scroll: true`,
+which merges every page. No hook takes `paginate`: that sets `error` to a
+`NewsdataValidationError` and sends no request. To page, call the client from
+`useNewsDataClient()`.
+
+### v1
+
+| Hook | Endpoint | Notes |
+|------|----------|-------|
+| `useLatestNews(params)` | `/1/latest` | Latest news |
+| `useArchiveNews(params)` | `/1/archive` | Historical news |
+| `useNewsSources(params)` | `/1/sources` | Available sources (single page) |
+| `useCryptoNews(params)` | `/1/crypto` | Cryptocurrency news |
+| `useMarketNews(params)` | `/1/market` | Market / financial news |
+| `useNewsCount(params)` | `/1/count` | News counts: one total, or one count per time interval when `interval` is set (requires `from_date`, `to_date`) |
+| `useCryptoCount(params)` | `/1/crypto/count` | Crypto counts: one total, or one count per time interval when `interval` is set (requires `from_date`, `to_date`) |
+| `useMarketCount(params)` | `/1/market/count` | Market counts: one total, or one count per time interval when `interval` is set (requires `from_date`, `to_date`) |
+
 ### `options`
 
 ```ts
-useLatestNews(params, { enabled: false })  // skip the request until enabled
+useNews(params, { enabled: false })  // skip the request until enabled
 ```
 
 `options.enabled` (default `true`) defers fetching — handy when params aren't
@@ -148,11 +168,12 @@ ready (e.g. waiting on user input).
 ### Parameter values
 
 Values can be a single string or an **array of strings** (sent comma-joined),
-and parameter names are case-insensitive — `qInTitle` and `qintitle` are
-equivalent:
+and parameter names are case-insensitive — `q_in_title` and `Q_IN_TITLE` are
+equivalent. Names are lowercased before validation, so the v2 hooks need the
+snake_case names: `qInTitle` becomes `qintitle`, which only the v1 hooks accept.
 
 ```js
-useLatestNews({ country: ['us', 'gb'], language: 'en', size: 20 });
+useNews({ country: ['us', 'gb'], language: 'en', size: 20 });
 ```
 
 Inline param objects are safe — the hook compares by **value**, not reference,
@@ -316,7 +337,9 @@ import { useNewsDataClient } from 'newsdataapi';
 
 function ExportButton() {
   const client = useNewsDataClient();
-  return <button onClick={() => client.archiveApi({ q: 'x' }).then(save)}>Export</button>;
+  // Historical news: news() with a from_date / to_date range.
+  const params = { q: 'x', from_date: '2025-01-01', to_date: '2025-01-31' };
+  return <button onClick={() => client.news(params).then(save)}>Export</button>;
 }
 ```
 
@@ -352,7 +375,7 @@ NewsdataError                       (catch-all base)
 ```
 
 Validation errors are raised **before** the request is sent (no API quota
-spent) — e.g. setting `q` and `qInTitle` together, an unsupported parameter
+spent) — e.g. setting `q` and `q_in_title` together, an unsupported parameter
 for that endpoint, or missing `from_date`/`to_date` on a v1 count endpoint.
 They reject the returned promise (with `paginate: true`, the first iteration
 throws them); a client method never throws synchronously.
@@ -375,28 +398,35 @@ registration slots, not credits, and is fixed by deleting a registration.
 
 ## Direct client access
 
-You can also use the underlying client without React — same surface as
-`newsdata-nodejs-client`:
+You can also use the underlying client without React. Its news and count
+methods take two opt-in modes; `sources()`, `sourcesApi()` and
+`websocketRegister()` return a single response and reject both:
 
 ```js
 import { NewsDataApiClient } from 'newsdataapi';
 
 const client = new NewsDataApiClient(apiKey, { timeout: 10_000 });
 
-// scroll: follow nextPage cursors and merge.
-const merged = await client.latestApi({ q: 'news', scroll: true, maxResult: 200 });
+// scroll: follow next_page cursors and merge.
+const merged = await client.news({ q: 'news', scroll: true, maxResult: 200 });
 
 // paginate: async generator, one page at a time.
-for await (const page of client.latestApi({ q: 'news', paginate: true, maxPages: 5 })) {
+for await (const page of client.news({ q: 'news', paginate: true, maxPages: 5 })) {
   console.log(page.results.length);
 }
 ```
+
+`maxResult` caps the merged `results` (articles, or count buckets) and
+`maxPages` the number of pages. A call without one (or with `null`) uses the
+client default; when that is unset or `null` too, there is no cap. Any other
+value that is not a positive whole number is rejected with a
+`NewsdataValidationError` before any request.
 
 ## Upgrading from 1.x
 
 2.0.0 changed the default `baseUrl` from `https://newsdata.io/api/1/` to
 `https://newsdata.io/api`: endpoint paths now carry the API version
-(`1/latest`, `2/news`, …). If you passed `baseUrl: 'https://newsdata.io/api/1/'`
+(`2/news`, `1/latest`, …). If you passed `baseUrl: 'https://newsdata.io/api/1/'`
 (or a proxy URL ending in `/1/`), drop the `/1` — the old value now produces
 `…/1/1/latest` and a 404.
 
@@ -404,7 +434,7 @@ for await (const page of client.latestApi({ q: 'news', paginate: true, maxPages:
 
 ```bash
 npm install
-npm test          # node:test, 34 tests, no API key required
+npm test          # client, hooks, v2, WebSocket, validator, exports; no API key
 ```
 
 ## Related libraries

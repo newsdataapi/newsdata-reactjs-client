@@ -2,7 +2,7 @@
 // HTTP defaults, and the per-endpoint accepted-parameter sets.
 //
 // Parameter names are lowercase here; user-supplied keys are lowercased before
-// validation (the API is case-insensitive, so `qInTitle` and `qintitle` are
+// validation (the API is case-insensitive, so `Q_IN_TITLE` and `q_in_title` are
 // equivalent). The sets mirror the server-side filter mapping.
 
 export const BASE_URL = 'https://newsdata.io/api';

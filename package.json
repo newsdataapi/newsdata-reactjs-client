@@ -1,7 +1,7 @@
 {
   "name": "newsdataapi",
-  "version": "2.1.0",
-  "description": "Official React.js client (SDK) for the Newsdata.io News API — drop-in hooks (useLatestNews, useArchiveNews, useCryptoNews, useMarketNews, …) and a Provider for real-time, historical, crypto, and stock-market news, with validation, retries, and typed errors.",
+  "version": "2.2.0",
+  "description": "Official React.js client (SDK) for the Newsdata.io News API — drop-in API v2 hooks (useNews, useMarket, useCrypto, useCountNews, useNewsStream, …) and a Provider for latest, historical, crypto, and stock-market news plus real-time streams, with validation, retries, and typed errors.",
   "type": "module",
   "main": "src/index.js",
   "types": "types/index.d.ts",

@@ -174,6 +174,60 @@ test('paginate yields one page per next_page cursor', async () => {
   assert.equal(pages[0].next_page, 'p2');
 });
 
+// A v2 count answers with an array of per-interval buckets on every page,
+// never one object: the pages concatenate like articles.
+const countBuckets = (hours) =>
+  hours.map((h, i) => ({ date_time: `2026-11-29T${h}:00:00Z`, count: 16 + i }));
+const countPages = () => [
+  mockResponse(200, ok(countBuckets(['15', '14', '13']), {
+    total_results: 4352, next_page: '1795784400000000000',
+  })),
+  mockResponse(200, ok(countBuckets(['12', '11']), { total_results: 4352, next_page: null })),
+];
+
+test('v2 count scroll concatenates the per-interval buckets', async () => {
+  const fetchStub = stubFetch(countPages());
+  const client = new NewsDataApiClient('key', { fetch: fetchStub, paginationDelay: 0 });
+  const res = await client.countNews({ q: 'x', interval: 'hour', scroll: true });
+
+  assert.ok(Array.isArray(res.results));
+  assert.deepEqual(res.results, [
+    ...countBuckets(['15', '14', '13']),
+    ...countBuckets(['12', '11']),
+  ]);
+  assert.equal(res.total_results, 4352);
+  assert.equal(res.next_page, null);
+  assert.equal(res.aggregate, undefined);
+  assert.equal(fetchStub.calls.length, 2);
+  assert.ok(fetchStub.calls[1].startsWith('https://newsdata.io/api/2/count/news?'));
+  assert.match(fetchStub.calls[1], /[?&]page=1795784400000000000(&|$)/);
+});
+
+test('v2 count scroll honours maxResult', async () => {
+  const fetchStub = stubFetch(countPages());
+  const client = new NewsDataApiClient('key', { fetch: fetchStub, paginationDelay: 0 });
+  const res = await client.countNews({ q: 'x', interval: 'hour', scroll: true, maxResult: 4 });
+  assert.deepEqual(res.results.map((r) => r.date_time), [
+    '2026-11-29T15:00:00Z',
+    '2026-11-29T14:00:00Z',
+    '2026-11-29T13:00:00Z',
+    '2026-11-29T12:00:00Z',
+  ]);
+  assert.equal(res.aggregate, undefined);
+});
+
+test('v2 count paginate yields each page of buckets', async () => {
+  const fetchStub = stubFetch(countPages());
+  const client = new NewsDataApiClient('key', { fetch: fetchStub, paginationDelay: 0 });
+  const pages = [];
+  for await (const page of client.countNews({ q: 'x', interval: 'hour', paginate: true })) {
+    pages.push(page);
+  }
+  assert.deepEqual(pages.map((p) => p.results.length), [3, 2]);
+  assert.equal(pages[0].next_page, '1795784400000000000');
+  assert.match(fetchStub.calls[1], /[?&]page=1795784400000000000(&|$)/);
+});
+
 test('v1 scroll still merges under the v1 keys', async () => {
   const fetchStub = stubFetch([
     mockResponse(200, ok([{ id: 1 }], { totalResults: 1, nextPage: null })),

@@ -3,7 +3,7 @@
 //   - null/undefined values are dropped;
 //   - arrays are comma-joined; booleans become '1' / '0';
 //   - `size` must be an integer within bounds;
-//   - `sentiment_score` must be numeric and requires `sentiment`;
+//   - `sentiment_score` must be a finite number and requires `sentiment`;
 //   - mutually-exclusive groups are rejected;
 //   - unknown parameters for the endpoint are rejected;
 //   - `rawQuery`, when present, must be the only parameter and is parsed and
@@ -81,7 +81,7 @@ export function validateParams(endpoint, params = {}, rawQuery = null) {
 }
 
 /**
- * Count endpoints require an explicit date range, whether the dates are
+ * The v1 count endpoints require an explicit date range, whether the dates are
  * passed as parameters or inside rawQuery.
  */
 function requireDateRange(endpoint, values) {
@@ -144,11 +144,19 @@ function coerceInt(param, value) {
   return String(int);
 }
 
+// A plain decimal number, optionally with an exponent: no blanks, hex or
+// binary forms, which Number() would otherwise read as 0 or as a number.
+const DECIMAL_RE = /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/;
+
 function coerceFloat(param, value) {
-  if (typeof value === 'boolean' || value === '' || Number.isNaN(Number(value))) {
-    throw new NewsdataValidationError(`${param} must be a number`, param);
+  const text = typeof value === 'string' ? value.trim() : value;
+  const ok = typeof value === 'number'
+    ? Number.isFinite(value)
+    : typeof text === 'string' && DECIMAL_RE.test(text) && Number.isFinite(Number(text));
+  if (!ok) {
+    throw new NewsdataValidationError(`${param} must be a finite number`, param);
   }
-  return String(value);
+  return String(text);
 }
 
 function coerceString(param, value) {

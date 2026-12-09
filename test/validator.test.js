@@ -54,6 +54,35 @@ test('sentiment_score with sentiment is accepted', () => {
   );
 });
 
+test('a non-finite sentiment_score is rejected', () => {
+  for (const score of [NaN, Infinity, -Infinity, 'NaN', 'Infinity', '-Infinity', 'Inf']) {
+    assert.throws(
+      () => validateParams('news_v2', { sentiment: 'positive', sentiment_score: score }),
+      (err) => err instanceof NewsdataValidationError && err.param === 'sentiment_score',
+      `sentiment_score ${String(score)}`,
+    );
+  }
+});
+
+test('a blank, hex or non-number sentiment_score is rejected', () => {
+  for (const score of ['', '  ', '0x1', '0b1', '1e400', [0.5], [], {}, true]) {
+    assert.throws(
+      () => validateParams('news_v2', { sentiment: 'positive', sentiment_score: score }),
+      (err) => err instanceof NewsdataValidationError && err.param === 'sentiment_score',
+      `sentiment_score ${JSON.stringify(score)}`,
+    );
+  }
+});
+
+test('a decimal sentiment_score string is sent trimmed', () => {
+  for (const [score, sent] of [[' 0.5 ', '0.5'], ['.5', '.5'], ['-1', '-1'], ['5e-1', '5e-1']]) {
+    assert.deepEqual(
+      validateParams('news_v2', { sentiment: 'positive', sentiment_score: score }),
+      { sentiment: 'positive', sentiment_score: sent },
+    );
+  }
+});
+
 test('count requires date range', () => {
   assert.throws(() => validateParams('count', { q: 'x' }), NewsdataValidationError);
 });

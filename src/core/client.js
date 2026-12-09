@@ -123,7 +123,7 @@ export class NewsDataApiClient {
     this.#logger = options.logger ?? null;
 
     if (typeof this.#fetch !== 'function') {
-      throw new NewsdataError('No fetch implementation available; pass options.fetch (Node < 18).');
+      throw new NewsdataError('No fetch implementation available; pass a fetch function as options.fetch.');
     }
   }
 
@@ -141,13 +141,22 @@ export class NewsDataApiClient {
   /** Market / financial news. GET /1/market */
   marketApi(params = {}) { return this.#dispatch('market', params); }
 
-  /** Aggregate news counts (requires from_date, to_date). GET /1/count */
+  /**
+   * News counts: one total, or one count per time interval when `interval`
+   * is set. Requires from_date, to_date. GET /1/count
+   */
   countApi(params = {}) { return this.#dispatch('count', params, true); }
 
-  /** Aggregate crypto counts (requires from_date, to_date). GET /1/crypto/count */
+  /**
+   * Crypto counts: one total, or one count per time interval when `interval`
+   * is set. Requires from_date, to_date. GET /1/crypto/count
+   */
   cryptoCountApi(params = {}) { return this.#dispatch('crypto_count', params, true); }
 
-  /** Aggregate market counts (requires from_date, to_date). GET /1/market/count */
+  /**
+   * Market counts: one total, or one count per time interval when `interval`
+   * is set. Requires from_date, to_date. GET /1/market/count
+   */
   marketCountApi(params = {}) { return this.#dispatch('market_count', params, true); }
 
   /**
@@ -156,7 +165,7 @@ export class NewsDataApiClient {
    * @returns {Promise<object>}
    */
   async sourcesApi(params = {}) {
-    const { rawQuery = null, ...rest } = params;
+    const { rawQuery = null, ...rest } = params ?? {};
     const validated = validateParams('sources', rest, rawQuery);
     return this.#request('sources', validated);
   }
@@ -178,13 +187,22 @@ export class NewsDataApiClient {
   /** Cryptocurrency news. GET /2/crypto */
   crypto(params = {}) { return this.#dispatch('crypto_v2', params, false, true); }
 
-  /** Aggregate news counts. GET /2/count/news */
+  /**
+   * News counts per time interval; the overall count is in `total_results`.
+   * GET /2/count/news
+   */
   countNews(params = {}) { return this.#dispatch('count_news_v2', params, false, true); }
 
-  /** Aggregate market counts. GET /2/count/market */
+  /**
+   * Market counts per time interval; the overall count is in `total_results`.
+   * GET /2/count/market
+   */
   countMarket(params = {}) { return this.#dispatch('count_market_v2', params, false, true); }
 
-  /** Aggregate crypto counts. GET /2/count/crypto */
+  /**
+   * Crypto counts per time interval; the overall count is in `total_results`.
+   * GET /2/count/crypto
+   */
   countCrypto(params = {}) { return this.#dispatch('count_crypto_v2', params, false, true); }
 
   /**
@@ -193,7 +211,7 @@ export class NewsDataApiClient {
    * @returns {Promise<object>}
    */
   async sources(params = {}) {
-    const { rawQuery = null, ...rest } = params;
+    const { rawQuery = null, ...rest } = params ?? {};
     const validated = validateParams('sources_v2', rest, rawQuery);
     return this.#request('sources_v2', validated);
   }
@@ -216,7 +234,7 @@ export class NewsDataApiClient {
    * @returns {Promise<object>}
    */
   async websocketRegister(params = {}) {
-    const { rawQuery = null, ...rest } = params;
+    const { rawQuery = null, ...rest } = params ?? {};
     const validated = validateParams('websocket_register', rest, rawQuery);
     validated.news_type = WS_NEWS_TYPE;
     return this.#request('websocket_register', validated);
@@ -284,23 +302,27 @@ export class NewsDataApiClient {
       maxResult,
       maxPages,
       ...rest
-    } = params;
+    } = params ?? {};
 
+    const pageCap = maxPages ?? this.#maxPages;
+    const resultCap = maxResult ?? this.#maxResult;
     let validated;
     try {
       if (scroll && paginate) {
         throw new NewsdataValidationError('scroll and paginate are mutually exclusive');
       }
+      if (paginate) checkCap('maxPages', pageCap);
+      if (scroll) checkCap('maxResult', resultCap);
       validated = validateParams(endpoint, rest, rawQuery);
     } catch (err) {
       return paginate ? failOnFirstNext(err) : Promise.reject(err);
     }
 
     if (paginate) {
-      return this.#paginate(endpoint, validated, maxPages ?? this.#maxPages, isCount, v2);
+      return this.#paginate(endpoint, validated, pageCap, isCount, v2);
     }
     if (scroll) {
-      return this.#scrollAll(endpoint, validated, maxResult ?? this.#maxResult, isCount, v2);
+      return this.#scrollAll(endpoint, validated, resultCap, isCount, v2);
     }
     return this.#request(endpoint, validated);
   }
@@ -438,9 +460,11 @@ export class NewsDataApiClient {
   }
 
   /**
-   * Follow nextPage cursors and return one merged response. For count endpoints
-   * the final aggregate dict (results returned as an object) is captured under
-   * `aggregate`.
+   * Follow the next_page (v2) / nextPage (v1) cursors and return one merged
+   * response. Array results are concatenated, which covers every v2 count and
+   * a v1 count called with an `interval` (one entry per interval). Only a v1
+   * count called without an `interval` answers with one object, which is kept
+   * under `aggregate`.
    * @returns {Promise<object>}
    */
   async #scrollAll(endpoint, params, maxResult, isCount, v2 = false) {
@@ -495,7 +519,8 @@ export class NewsDataApiClient {
       yield response;
       pages += 1;
 
-      // Count APIs return an object (not an array) on the final page.
+      // A v1 count called without an interval answers with one object, not an
+      // array; there is no further page.
       if (isCount && response.results && !Array.isArray(response.results)) return;
       if (maxPages != null && pages >= maxPages) return;
       const nextPage = response[nextKey];
@@ -526,6 +551,14 @@ export class NewsDataApiClient {
 
 function asObject(body) {
   return body && typeof body === 'object' && !Array.isArray(body) ? body : null;
+}
+
+/** A scroll / paginate cap is null (no cap) or a positive whole number. */
+function checkCap(name, value) {
+  if (value === null || value === undefined) return;
+  if (!Number.isInteger(value) || value < 1) {
+    throw new NewsdataValidationError(`${name} must be a positive integer`, name);
+  }
 }
 
 /** An async generator whose first `next()` rejects with `err` (paginate mode). */

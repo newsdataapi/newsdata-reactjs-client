@@ -2,7 +2,7 @@
 // `refetch` returned by the hook.
 
 import React, { useEffect, useState } from 'react';
-import { NewsDataProvider, useLatestNews } from 'newsdataapi';
+import { NewsDataProvider, useNews } from 'newsdataapi';
 
 function SearchBox() {
   const [query, setQuery] = useState('');
@@ -13,7 +13,7 @@ function SearchBox() {
     return () => clearTimeout(id);
   }, [query]);
 
-  const { data, error, isLoading, refetch } = useLatestNews(
+  const { data, error, isLoading, refetch } = useNews(
     { q: debounced, language: 'en' },
     { enabled: debounced.length > 0 },
   );
@@ -33,16 +33,22 @@ function SearchBox() {
 
       <ul>
         {data?.results?.map((a) => (
-          <li key={a.article_id}>{a.title}</li>
+          <li key={a.id}>{a.title}</li>
         ))}
       </ul>
     </div>
   );
 }
 
+const apiKey = import.meta.env.VITE_NEWSDATA_API_KEY;
+
 export default function App() {
+  // NewsDataProvider throws while rendering when the key is missing.
+  if (!apiKey) {
+    return <p>Set VITE_NEWSDATA_API_KEY in .env.local to load the news.</p>;
+  }
   return (
-    <NewsDataProvider apiKey={process.env.REACT_APP_NEWSDATA_API_KEY}>
+    <NewsDataProvider apiKey={apiKey}>
       <SearchBox />
     </NewsDataProvider>
   );

@@ -4,7 +4,7 @@
 // import the Provider and render it at the top of their app:
 //
 //   import { NewsDataProvider } from 'newsdataapi';
-//   <NewsDataProvider apiKey={process.env.REACT_APP_NEWSDATA_API_KEY}>
+//   <NewsDataProvider apiKey={import.meta.env.VITE_NEWSDATA_API_KEY}>
 //     <App />
 //   </NewsDataProvider>
 

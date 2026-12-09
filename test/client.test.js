@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { NewsDataApiClient, redactApiKey } from '../src/core/client.js';
 import {
   NewsdataAuthError,
+  NewsdataError,
   NewsdataNetworkError,
   NewsdataRateLimitError,
   NewsdataValidationError,
@@ -124,8 +125,76 @@ test('paginate stops at maxPages', async () => {
   assert.equal(count, 2);
 });
 
+// Caps that are not positive whole numbers; null / absent means no cap.
+const BAD_CAPS = [0, -1, 2.5, NaN, Infinity, '10', true];
+
+test('scroll rejects a bad maxResult before any request', async () => {
+  for (const maxResult of BAD_CAPS) {
+    const fetchStub = stubFetch([
+      mockResponse(200, ok([{ id: 1 }, { id: 2 }], { nextPage: 'p2' })),
+      mockResponse(200, ok([{ id: 3 }], { nextPage: null })),
+    ]);
+    const client = new NewsDataApiClient('key', { fetch: fetchStub, paginationDelay: 0 });
+    await assert.rejects(
+      client.latestApi({ q: 'x', scroll: true, maxResult }),
+      (err) => err instanceof NewsdataValidationError && err.param === 'maxResult',
+      `maxResult ${String(maxResult)}`,
+    );
+    assert.equal(fetchStub.calls.length, 0, `maxResult ${String(maxResult)}`);
+  }
+});
+
+test('a bad maxResult client default is rejected on scroll, before any request', async () => {
+  const fetchStub = stubFetch([mockResponse(200, ok([{ id: 1 }], { nextPage: null }))]);
+  const client = new NewsDataApiClient('key', { fetch: fetchStub, maxResult: -1 });
+  await assert.rejects(
+    client.news({ q: 'x', scroll: true }),
+    (err) => err instanceof NewsdataValidationError && err.param === 'maxResult',
+  );
+  assert.equal(fetchStub.calls.length, 0);
+});
+
+test('paginate rejects a bad maxPages before any request', async () => {
+  for (const maxPages of BAD_CAPS) {
+    const fetchStub = stubFetch([
+      mockResponse(200, ok([{ id: 1 }], { nextPage: 'p2' })),
+      mockResponse(200, ok([{ id: 2 }], { nextPage: 'p3' })),
+      mockResponse(200, ok([{ id: 3 }], { nextPage: null })),
+    ]);
+    const client = new NewsDataApiClient('key', { fetch: fetchStub, paginationDelay: 0 });
+    await assert.rejects(
+      async () => {
+        for await (const _page of client.latestApi({ q: 'x', paginate: true, maxPages })) {
+          // drain
+        }
+      },
+      (err) => err instanceof NewsdataValidationError && err.param === 'maxPages',
+      `maxPages ${String(maxPages)}`,
+    );
+    assert.equal(fetchStub.calls.length, 0, `maxPages ${String(maxPages)}`);
+  }
+});
+
+test('a null cap means no cap', async () => {
+  const fetchStub = stubFetch([
+    mockResponse(200, ok([{ id: 1 }], { nextPage: 'p2' })),
+    mockResponse(200, ok([{ id: 2 }], { nextPage: null })),
+  ]);
+  const client = new NewsDataApiClient('key', { fetch: fetchStub, paginationDelay: 0 });
+  const merged = await client.latestApi({ q: 'x', scroll: true, maxResult: null });
+  assert.equal(merged.results.length, 2);
+});
+
 test('empty/whitespace apiKey is rejected', () => {
   assert.throws(() => new NewsDataApiClient(''));
+});
+
+test('a fetch option that is not a function throws NewsdataError', () => {
+  assert.throws(
+    () => new NewsDataApiClient('key', { fetch: 'not-a-function' }),
+    (err) => err instanceof NewsdataError
+      && err.message === 'No fetch implementation available; pass a fetch function as options.fetch.',
+  );
 });
 
 test('redactApiKey hides the key', () => {
@@ -273,6 +342,24 @@ test('validation errors reject the returned promise instead of throwing', async 
     await assert.rejects(promise, NewsdataValidationError, name);
   }
   assert.equal(fetchStub.calls.length, 0, 'nothing may be sent');
+});
+
+test('null params are treated as no params', async () => {
+  const methods = [
+    'latestApi', 'news', 'countNews', 'sourcesApi', 'sources', 'websocketRegister',
+  ];
+  const fetchStub = stubFetch(methods.map(() => mockResponse(200, ok([]))));
+  const client = new NewsDataApiClient('key', { fetch: fetchStub });
+  for (const method of methods) {
+    let promise;
+    assert.doesNotThrow(() => { promise = client[method](null); }, `${method} threw synchronously`);
+    await promise;
+  }
+  assert.equal(fetchStub.calls.length, methods.length);
+  for (const url of fetchStub.calls) {
+    const query = [...new URL(url).searchParams.keys()].filter((k) => k !== 'news_type');
+    assert.deepEqual(query, ['apikey'], url);
+  }
 });
 
 test('in paginate mode a validation error is thrown by the first next()', async () => {

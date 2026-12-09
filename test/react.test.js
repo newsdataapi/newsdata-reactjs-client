@@ -11,6 +11,7 @@ import TestRenderer from 'react-test-renderer';
 import { NewsDataApiClient } from '../src/core/client.js';
 import { NewsdataValidationError, NewsdataWebSocketAuthError } from '../src/core/errors.js';
 import { NewsDataProvider, useNewsDataClient } from '../src/react/context.js';
+import * as hooks from '../src/react/hooks.js';
 import { useNewsDataQuery } from '../src/react/hooks.js';
 import { useNewsStream } from '../src/react/useNewsStream.js';
 
@@ -263,6 +264,96 @@ test('refetch with invalid params on the real client sets the error and stops lo
   assert.equal(hook.isLoading, false);
   assert.ok(hook.error instanceof NewsdataValidationError);
   await act(async () => { renderer.unmount(); });
+});
+
+test('a query hook with paginate: true sets a validation error and sends no request', async () => {
+  const fetch = okFetch();
+  const client = new NewsDataApiClient('key', { fetch, paginationDelay: 0 });
+  let hook;
+  function Probe() {
+    hook = useNewsDataQuery('news', { q: 'x', paginate: true });
+    return null;
+  }
+  let renderer;
+  await act(async () => {
+    renderer = TestRenderer.create(createElement(NewsDataProvider, { client }, createElement(Probe)));
+  });
+
+  assert.equal(hook.data, null);
+  assert.equal(hook.isLoading, false);
+  assert.ok(hook.error instanceof NewsdataValidationError);
+  assert.equal(hook.error.param, 'paginate');
+  assert.match(hook.error.message, /paginate/);
+
+  let returned;
+  await act(async () => {
+    returned = hook.refetch();
+    await returned.catch(() => {});
+  });
+  await assert.rejects(returned, NewsdataValidationError);
+  assert.equal(fetch.calls.length, 0);
+  await act(async () => { renderer.unmount(); });
+});
+
+test('a query hook with paginate: false fetches as usual', async () => {
+  const fetch = okFetch();
+  const client = new NewsDataApiClient('key', { fetch, paginationDelay: 0 });
+  let hook;
+  function Probe() {
+    hook = useNewsDataQuery('news', { q: 'x', paginate: false });
+    return null;
+  }
+  let renderer;
+  await act(async () => {
+    renderer = TestRenderer.create(createElement(NewsDataProvider, { client }, createElement(Probe)));
+  });
+
+  assert.equal(hook.error, null);
+  assert.equal(hook.isLoading, false);
+  assert.equal(hook.data.status, 'success');
+  assert.equal(fetch.calls.length, 1);
+  await act(async () => { renderer.unmount(); });
+});
+
+// Every exported query hook (all but the generic ones).
+const QUERY_HOOKS = Object.entries(hooks)
+  .filter(([name]) => name.startsWith('use') && name !== 'useNewsDataQuery');
+
+/** Render one query hook with `params`; report the settled state and requests sent. */
+async function settledHook(useHook, params) {
+  const fetch = okFetch();
+  const client = new NewsDataApiClient('key', { fetch, paginationDelay: 0 });
+  let hook;
+  function Probe() {
+    hook = useHook(params);
+    return null;
+  }
+  let renderer;
+  await act(async () => {
+    renderer = TestRenderer.create(createElement(NewsDataProvider, { client }, createElement(Probe)));
+  });
+  const outcome = {
+    isLoading: hook.isLoading,
+    error: hook.error && hook.error.constructor.name,
+    status: hook.data && hook.data.status,
+    requests: fetch.calls.length,
+  };
+  await act(async () => { renderer.unmount(); });
+  return outcome;
+}
+
+test('every query hook treats null params like absent params', async () => {
+  assert.equal(QUERY_HOOKS.length, 15);
+  for (const [name, useHook] of QUERY_HOOKS) {
+    const withNull = await settledHook(useHook, null);
+    assert.notEqual(withNull.error, 'TypeError', name);
+    assert.deepEqual(withNull, await settledHook(useHook, undefined), name);
+  }
+  // Sanity: null params fetch on a plain endpoint.
+  assert.deepEqual(
+    await settledHook(hooks.useNews, null),
+    { isLoading: false, error: null, status: 'success', requests: 1 },
+  );
 });
 
 // ---- useNewsStream --------------------------------------------------------

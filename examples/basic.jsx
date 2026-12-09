@@ -1,11 +1,12 @@
 // A minimal app: wrap the tree in <NewsDataProvider> and use a hook inside.
-// Requires a JSX-aware bundler (Vite, Next, CRA, etc.).
+// Written for Vite, which supplies VITE_NEWSDATA_API_KEY from .env.local; in
+// Next.js read process.env.NEXT_PUBLIC_NEWSDATA_API_KEY instead.
 
 import React from 'react';
-import { NewsDataProvider, useLatestNews } from 'newsdataapi';
+import { NewsDataProvider, useNews } from 'newsdataapi';
 
 function LatestHeadlines() {
-  const { data, error, isLoading } = useLatestNews({
+  const { data, error, isLoading } = useNews({
     q: 'bitcoin',
     country: ['us', 'gb'],
     language: 'en',
@@ -17,8 +18,8 @@ function LatestHeadlines() {
   return (
     <ul>
       {data?.results?.map((article) => (
-        <li key={article.article_id}>
-          <a href={article.link} target="_blank" rel="noreferrer">
+        <li key={article.id}>
+          <a href={article.url} target="_blank" rel="noreferrer">
             {article.title}
           </a>
         </li>
@@ -27,10 +28,15 @@ function LatestHeadlines() {
   );
 }
 
+const apiKey = import.meta.env.VITE_NEWSDATA_API_KEY;
+
 export default function App() {
-  // In real apps, source the key from env (e.g. import.meta.env.VITE_NEWSDATA_API_KEY)
+  // NewsDataProvider throws while rendering when the key is missing.
+  if (!apiKey) {
+    return <p>Set VITE_NEWSDATA_API_KEY in .env.local to load the news.</p>;
+  }
   return (
-    <NewsDataProvider apiKey={process.env.REACT_APP_NEWSDATA_API_KEY}>
+    <NewsDataProvider apiKey={apiKey}>
       <h1>Latest news</h1>
       <LatestHeadlines />
     </NewsDataProvider>

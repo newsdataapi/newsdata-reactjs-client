@@ -91,6 +91,10 @@ export class NewsDataApiClient {
   marketCountApi(params: PaginateParams): PageGenerator;
   marketCountApi(params?: SingleParams): Promise<NewsdataResponse>;
   marketCountApi(params?: EndpointParams): EndpointResult;
+  /**
+   * Single page: scroll and paginate are not supported; setting either
+   * rejects with `NewsdataValidationError` before any request.
+   */
   sourcesApi(params?: EndpointParams): Promise<NewsdataResponse>;
 
   /**
@@ -116,11 +120,17 @@ export class NewsDataApiClient {
   countCrypto(params: PaginateParams): PageGenerator;
   countCrypto(params?: SingleParams): Promise<NewsdataResponse>;
   countCrypto(params?: EndpointParams): EndpointResult;
+  /**
+   * Single page: scroll and paginate are not supported; setting either
+   * rejects with `NewsdataValidationError` before any request.
+   */
   sources(params?: EndpointParams): Promise<NewsdataResponse>;
 
   /**
    * Register a real-time WebSocket query. POST /2/websocket/register
    * The real-time service is v2 only, so this takes the v2 filter names.
+   * scroll and paginate are not supported; setting either rejects with
+   * `NewsdataValidationError` before any request.
    */
   websocketRegister(params?: EndpointParams): Promise<NewsdataResponse>;
   /** List the account's registered real-time queries. GET /2/websocket/fetch */
@@ -154,6 +164,10 @@ export interface WebSocketOptions {
  */
 export class NewsDataApiWebSocket {
   constructor(client: NewsDataApiClient, options?: WebSocketOptions);
+  /**
+   * scroll and paginate are not supported; setting either rejects with
+   * `NewsdataValidationError` before any request.
+   */
   websocketRegister(params?: EndpointParams): Promise<NewsdataResponse>;
   websocketFetch(): Promise<NewsdataResponse>;
   websocketDelete(registrationId: string): Promise<NewsdataResponse>;
@@ -233,31 +247,118 @@ export interface UseQueryResult<T = NewsdataResponse> {
 
 export function useNewsDataQuery<T = NewsdataResponse>(
   methodName: string,
-  params?: EndpointParams,
+  params?: EndpointParams | null,
   options?: UseQueryOptions,
 ): UseQueryResult<T>;
 
 export function createNewsDataHook(
   methodName: string,
-): (params?: EndpointParams, options?: UseQueryOptions) => UseQueryResult;
+): (params?: EndpointParams | null, options?: UseQueryOptions) => UseQueryResult;
 
-export function useLatestNews(params?: EndpointParams, options?: UseQueryOptions): UseQueryResult;
-export function useArchiveNews(params?: EndpointParams, options?: UseQueryOptions): UseQueryResult;
-export function useCryptoNews(params?: EndpointParams, options?: UseQueryOptions): UseQueryResult;
-export function useNewsSources(params?: EndpointParams, options?: UseQueryOptions): UseQueryResult;
-export function useMarketNews(params?: EndpointParams, options?: UseQueryOptions): UseQueryResult;
-export function useNewsCount(params?: EndpointParams, options?: UseQueryOptions): UseQueryResult;
-export function useCryptoCount(params?: EndpointParams, options?: UseQueryOptions): UseQueryResult;
-export function useMarketCount(params?: EndpointParams, options?: UseQueryOptions): UseQueryResult;
+/** Latest news. Calls `latestApi`, GET /1/latest. */
+export function useLatestNews(
+  params?: EndpointParams | null,
+  options?: UseQueryOptions,
+): UseQueryResult;
+/** Historical news. Calls `archiveApi`, GET /1/archive. */
+export function useArchiveNews(
+  params?: EndpointParams | null,
+  options?: UseQueryOptions,
+): UseQueryResult;
+/** Cryptocurrency news. Calls `cryptoApi`, GET /1/crypto. */
+export function useCryptoNews(
+  params?: EndpointParams | null,
+  options?: UseQueryOptions,
+): UseQueryResult;
+/**
+ * Available news sources. Calls `sourcesApi`, GET /1/sources. Single page:
+ * scroll and paginate are not supported; setting either sets `error` to a
+ * `NewsdataValidationError` and sends no request.
+ */
+export function useNewsSources(
+  params?: EndpointParams | null,
+  options?: UseQueryOptions,
+): UseQueryResult;
+/** Market / financial news. Calls `marketApi`, GET /1/market. */
+export function useMarketNews(
+  params?: EndpointParams | null,
+  options?: UseQueryOptions,
+): UseQueryResult;
+/**
+ * News counts: one total, or one count per time interval when `interval`
+ * is set. Requires from_date, to_date. Calls `countApi`, GET /1/count.
+ */
+export function useNewsCount(
+  params?: EndpointParams | null,
+  options?: UseQueryOptions,
+): UseQueryResult;
+/**
+ * Crypto counts: one total, or one count per time interval when `interval`
+ * is set. Requires from_date, to_date. Calls `cryptoCountApi`, GET /1/crypto/count.
+ */
+export function useCryptoCount(
+  params?: EndpointParams | null,
+  options?: UseQueryOptions,
+): UseQueryResult;
+/**
+ * Market counts: one total, or one count per time interval when `interval`
+ * is set. Requires from_date, to_date. Calls `marketCountApi`, GET /1/market/count.
+ */
+export function useMarketCount(
+  params?: EndpointParams | null,
+  options?: UseQueryOptions,
+): UseQueryResult;
 
-/** v2 hooks. Take the snake_case filters; answer with total_results / next_page. */
-export function useNews(params?: EndpointParams, options?: UseQueryOptions): UseQueryResult;
-export function useMarket(params?: EndpointParams, options?: UseQueryOptions): UseQueryResult;
-export function useCrypto(params?: EndpointParams, options?: UseQueryOptions): UseQueryResult;
-export function useSources(params?: EndpointParams, options?: UseQueryOptions): UseQueryResult;
-export function useCountNews(params?: EndpointParams, options?: UseQueryOptions): UseQueryResult;
-export function useCountMarket(params?: EndpointParams, options?: UseQueryOptions): UseQueryResult;
-export function useCountCrypto(params?: EndpointParams, options?: UseQueryOptions): UseQueryResult;
+// v2 hooks. Take the snake_case filters; answer with total_results / next_page.
+
+/** Latest news, or historical news with from_date / to_date. Calls `news`, GET /2/news. */
+export function useNews(
+  params?: EndpointParams | null,
+  options?: UseQueryOptions,
+): UseQueryResult;
+/** Market / financial news. Calls `market`, GET /2/market. */
+export function useMarket(
+  params?: EndpointParams | null,
+  options?: UseQueryOptions,
+): UseQueryResult;
+/** Cryptocurrency news. Calls `crypto`, GET /2/crypto. */
+export function useCrypto(
+  params?: EndpointParams | null,
+  options?: UseQueryOptions,
+): UseQueryResult;
+/**
+ * Available news sources. Calls `sources`, GET /2/sources. Single page:
+ * scroll and paginate are not supported; setting either sets `error` to a
+ * `NewsdataValidationError` and sends no request.
+ */
+export function useSources(
+  params?: EndpointParams | null,
+  options?: UseQueryOptions,
+): UseQueryResult;
+/**
+ * News counts per time interval; the overall count is in `total_results`.
+ * Calls `countNews`, GET /2/count/news.
+ */
+export function useCountNews(
+  params?: EndpointParams | null,
+  options?: UseQueryOptions,
+): UseQueryResult;
+/**
+ * Market counts per time interval; the overall count is in `total_results`.
+ * Calls `countMarket`, GET /2/count/market.
+ */
+export function useCountMarket(
+  params?: EndpointParams | null,
+  options?: UseQueryOptions,
+): UseQueryResult;
+/**
+ * Crypto counts per time interval; the overall count is in `total_results`.
+ * Calls `countCrypto`, GET /2/count/crypto.
+ */
+export function useCountCrypto(
+  params?: EndpointParams | null,
+  options?: UseQueryOptions,
+): UseQueryResult;
 
 export interface UseNewsStreamOptions {
   /** Defer connecting when false. Default true. */

@@ -1,20 +1,19 @@
 name: Publish to npm
 
 # Publishes to npm when a GitHub Release is published. Create a release whose
-# tag matches the version in package.json (e.g. tag "0.0.2").
+# tag is exactly the version in package.json, with no "v" prefix (tag "X.Y.Z").
 #
-# NOTE on the FIRST publish of this package: OIDC trusted publishing requires
-# the package to already exist on npm so a Trusted Publisher can be attached to
-# it. Publish 0.0.1 manually once with `npm publish`, then configure the
-# Trusted Publisher on npmjs.com, and every later release uses this workflow
-# (no token).
+# NOTE: OIDC trusted publishing requires the package to already exist on npm
+# so a Trusted Publisher can be attached to it. newsdataapi is already on npm;
+# with the Trusted Publisher configured on npmjs.com (see the publish step
+# below), every release uses this workflow (no token).
 on:
   release:
     types: [published]
 
-# One publish per ref at a time. GitHub can deliver a tag push more than once;
-# without this, two runs race and the registry rejects the loser as a duplicate
-# coordinate (seen on the v0.2.0 Maven Central release).
+# One publish per ref at a time, so two runs for the same release never
+# overlap; if both published, npm would reject the second as a duplicate
+# version.
 concurrency:
   group: publish-${{ github.ref }}
   cancel-in-progress: false
