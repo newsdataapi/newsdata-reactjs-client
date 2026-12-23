@@ -127,10 +127,29 @@ export class NewsDataApiClient {
   sources(params?: EndpointParams): Promise<NewsdataResponse>;
 
   /**
-   * Register a real-time WebSocket query. POST /2/websocket/register
-   * The real-time service is v2 only, so this takes the v2 filter names.
-   * scroll and paginate are not supported; setting either rejects with
-   * `NewsdataValidationError` before any request.
+   * Register a real-time WebSocket query for news.
+   * POST /2/websocket/register/news
+   * The real-time service is v2 only, so this takes the v2 filter names of
+   * `news()`. scroll and paginate are not supported; setting either rejects
+   * with `NewsdataValidationError` before any request.
+   */
+  websocketRegisterNews(params?: EndpointParams): Promise<NewsdataResponse>;
+  /**
+   * Register a real-time WebSocket query for financial-market news.
+   * POST /2/websocket/register/market
+   * Needs market access on the plan (otherwise the server answers 403, which
+   * rejects with `NewsdataAuthError`). Takes the v2 filter names of
+   * `market()`, `market_id` included; `category`, `exclude_category` and
+   * `region` reject with `NewsdataValidationError` before any request, as do
+   * scroll and paginate. Streamed articles carry `market_id` and `ticker`.
+   */
+  websocketRegisterMarket(params?: EndpointParams): Promise<NewsdataResponse>;
+  /**
+   * Register a real-time WebSocket query for news, exactly as
+   * `websocketRegisterNews` does.
+   * @deprecated Use websocketRegisterNews() instead, or
+   *   websocketRegisterMarket() for market news. websocketRegister will be
+   *   removed in a future release.
    */
   websocketRegister(params?: EndpointParams): Promise<NewsdataResponse>;
   /** List the account's registered real-time queries. GET /2/websocket/fetch */
@@ -165,8 +184,21 @@ export interface WebSocketOptions {
 export class NewsDataApiWebSocket {
   constructor(client: NewsDataApiClient, options?: WebSocketOptions);
   /**
-   * scroll and paginate are not supported; setting either rejects with
-   * `NewsdataValidationError` before any request.
+   * Register a real-time news query. scroll and paginate are not supported;
+   * setting either rejects with `NewsdataValidationError` before any request.
+   */
+  websocketRegisterNews(params?: EndpointParams): Promise<NewsdataResponse>;
+  /**
+   * Register a real-time financial-market query; needs market access on the
+   * plan. Takes `market_id`; `category`, `exclude_category`, `region`, scroll
+   * and paginate reject with `NewsdataValidationError` before any request.
+   */
+  websocketRegisterMarket(params?: EndpointParams): Promise<NewsdataResponse>;
+  /**
+   * Register a real-time news query, exactly as `websocketRegisterNews` does.
+   * @deprecated Use websocketRegisterNews() instead, or
+   *   websocketRegisterMarket() for market news. websocketRegister will be
+   *   removed in a future release.
    */
   websocketRegister(params?: EndpointParams): Promise<NewsdataResponse>;
   websocketFetch(): Promise<NewsdataResponse>;

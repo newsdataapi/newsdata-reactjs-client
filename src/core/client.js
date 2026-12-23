@@ -6,7 +6,6 @@ import {
   ENDPOINT_METHODS,
   RESULTS_OPTIONAL,
   QUOTA_EXHAUSTED_CODES,
-  WS_NEWS_TYPE,
   DEFAULT_REQUEST_TIMEOUT,
   DEFAULT_MAX_RETRIES,
   DEFAULT_RETRY_BACKOFF,
@@ -31,6 +30,33 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 /** Replace the apikey value in a URL with REDACTED, for safe logging. */
 export function redactApiKey(url) {
   return url.replace(/(apikey=)[^&]*/i, '$1REDACTED');
+}
+
+const WEBSOCKET_REGISTER_DEPRECATION = 'websocketRegister() is deprecated and will be '
+  + 'removed in a future release; use websocketRegisterNews() instead, or '
+  + 'websocketRegisterMarket() for market news';
+
+// Set once the deprecation has been reported, so it shows once per process
+// (or page), whichever class the deprecated method was called on.
+let websocketRegisterWarned = false;
+
+/**
+ * Report, once, that websocketRegister() is deprecated: a DeprecationWarning
+ * through process.emitWarning where it exists, console.warn otherwise.
+ * @internal
+ */
+export function warnWebsocketRegisterDeprecated() {
+  if (websocketRegisterWarned) return;
+  websocketRegisterWarned = true;
+  const proc = globalThis.process;
+  if (typeof proc?.emitWarning === 'function') {
+    proc.emitWarning(WEBSOCKET_REGISTER_DEPRECATION, {
+      type: 'DeprecationWarning',
+      code: 'NEWSDATA_WEBSOCKET_REGISTER',
+    });
+  } else {
+    console.warn(WEBSOCKET_REGISTER_DEPRECATION);
+  }
 }
 
 // Error code on a 429 => the error class to raise. None of them is worth
@@ -219,33 +245,73 @@ export class NewsDataApiClient {
   // ---- real-time query management ---------------------------------------
 
   /**
-   * Register a real-time WebSocket query. POST /2/websocket/register
+   * Register a real-time WebSocket query for news.
+   * POST /2/websocket/register/news
    *
    * The real-time service is v2 only, so this takes the same filter names as
    * `news()` (`q`, `q_in_title`, `country`, `exclude_country`, `source_url`,
    * `content`, `exclude_field`, `timezone`, …); the date, paging and sorting
-   * filters, `id` and `url` do not apply to a standing query. The new query's
-   * id is at `results.registration_id` — pass it to
-   * `NewsDataApiWebSocket#stream`.
+   * filters, `id` and `url` do not apply to a standing query. The streamed
+   * articles have the `news()` layout. The new query's id is at
+   * `results.registration_id` — pass it to `NewsDataApiWebSocket#stream`.
    *
    * Registering an identical query twice rejects with a `NewsdataApiError`
    * whose `statusCode` is 409; the existing id is at
    * `err.responseBody.results.registration_id`.
+   *
+   * Replaces the deprecated `websocketRegister`.
+   * @returns {Promise<object>}
+   */
+  async websocketRegisterNews(params = {}) {
+    const { rawQuery = null, ...rest } = params ?? {};
+    const validated = validateParams('websocket_register_news', rest, rawQuery);
+    return this.#request('websocket_register_news', validated);
+  }
+
+  /**
+   * Register a real-time WebSocket query for financial-market news.
+   * POST /2/websocket/register/market
+   *
+   * Needs market access on the plan; without it the server answers 403,
+   * which rejects with `NewsdataAuthError`. Takes the filters of `market()`
+   * that apply to a standing query, `market_id` included (listing ids such as
+   * `aapl-us-vy`); `category`, `exclude_category` and `region` are not
+   * accepted and reject with `NewsdataValidationError` before any request.
+   * The streamed articles have the `market()` layout: they carry `market_id`
+   * and `ticker`, and no `category` or `ai.region`. The new query's id is at
+   * `results.registration_id`; a duplicate rejects with a 409 as for
+   * `websocketRegisterNews`.
+   * @returns {Promise<object>}
+   */
+  async websocketRegisterMarket(params = {}) {
+    const { rawQuery = null, ...rest } = params ?? {};
+    const validated = validateParams('websocket_register_market', rest, rawQuery);
+    return this.#request('websocket_register_market', validated);
+  }
+
+  /**
+   * Register a real-time WebSocket query for news.
+   * POST /2/websocket/register/news
+   *
+   * Takes exactly the parameters of `websocketRegisterNews` and registers the
+   * same news query, after reporting its deprecation once per page (or
+   * process).
+   * @deprecated Use websocketRegisterNews() instead, or
+   *   websocketRegisterMarket() for market news. websocketRegister will be
+   *   removed in a future release.
    * @returns {Promise<object>}
    */
   async websocketRegister(params = {}) {
-    const { rawQuery = null, ...rest } = params ?? {};
-    const validated = validateParams('websocket_register', rest, rawQuery);
-    validated.news_type = WS_NEWS_TYPE;
-    return this.#request('websocket_register', validated);
+    warnWebsocketRegisterDeprecated();
+    return this.websocketRegisterNews(params);
   }
 
   /**
    * List the account's registered real-time queries. GET /2/websocket/fetch
    * `results` is a list with one entry per query, each carrying its
-   * `registration_id`, the filters it was registered with (`query`), how many
-   * devices are streaming it now (`active_clients`) and when one last
-   * connected (`last_used`, UTC).
+   * `registration_id`, its `stream_type` (`news` or `market`), the filters it
+   * was registered with (`query`), how many devices are streaming it now
+   * (`active_clients`) and when one last connected (`last_used`, UTC).
    * @returns {Promise<object>}
    */
   websocketFetch() {

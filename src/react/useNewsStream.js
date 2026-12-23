@@ -21,8 +21,9 @@ const DEFAULT_MAX_ARTICLES = 100;
 /**
  * Stream the news matching a registered real-time query.
  *
- * Register the query first — with `useNewsDataClient().websocketRegister(...)`
- * or out of band — and pass its `registration_id` here.
+ * Register the query first — with `useNewsDataClient().websocketRegisterNews(...)`
+ * (or `websocketRegisterMarket(...)` for market news) or out of band — and pass
+ * its `registration_id` here.
  *
  * @param {string|null|undefined} registrationId
  *   The registered query to stream. Falsy defers connecting, which is useful
