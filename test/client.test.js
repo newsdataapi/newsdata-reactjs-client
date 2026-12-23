@@ -333,7 +333,8 @@ test('validation errors reject the returned promise instead of throwing', async 
     'scroll mode': () => client.news({ size: 'abc', scroll: true }),
     'sources unknown param': () => client.sources({ bogus: 'x' }),
     'sourcesApi unknown param': () => client.sourcesApi({ bogus: 'x' }),
-    'websocketRegister date filter': () => client.websocketRegister({ from_date: '2026-01-01' }),
+    'websocketRegisterNews date filter': () => client.websocketRegisterNews({ from_date: '2026-01-01' }),
+    'websocketRegisterMarket category': () => client.websocketRegisterMarket({ category: 'business' }),
     'websocketDelete empty id': () => client.websocketDelete(''),
   };
   for (const [name, call] of Object.entries(calls)) {
@@ -346,7 +347,8 @@ test('validation errors reject the returned promise instead of throwing', async 
 
 test('null params are treated as no params', async () => {
   const methods = [
-    'latestApi', 'news', 'countNews', 'sourcesApi', 'sources', 'websocketRegister',
+    'latestApi', 'news', 'countNews', 'sourcesApi', 'sources', 'websocketRegisterNews',
+    'websocketRegisterMarket',
   ];
   const fetchStub = stubFetch(methods.map(() => mockResponse(200, ok([]))));
   const client = new NewsDataApiClient('key', { fetch: fetchStub });
@@ -357,7 +359,7 @@ test('null params are treated as no params', async () => {
   }
   assert.equal(fetchStub.calls.length, methods.length);
   for (const url of fetchStub.calls) {
-    const query = [...new URL(url).searchParams.keys()].filter((k) => k !== 'news_type');
+    const query = [...new URL(url).searchParams.keys()];
     assert.deepEqual(query, ['apikey'], url);
   }
 });

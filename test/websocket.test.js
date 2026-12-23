@@ -428,18 +428,19 @@ test('stream rejects an empty registration id', async () => {
 
 // ---- query management ---------------------------------------------------
 
-test('websocketRegister POSTs and injects news_type=news', async () => {
+test('websocketRegisterNews POSTs to /2/websocket/register/news and sends no news_type', async () => {
   const fetchStub = stubFetch([
     mockResponse(200, { status: 'success', results: { registration_id: 'reg-9' } }),
   ]);
   const client = wsClient(fetchStub);
-  const res = await client.websocketRegister({ q: 'bitcoin' });
+  const res = await client.websocketRegisterNews({ q: 'bitcoin' });
 
   assert.equal(res.results.registration_id, 'reg-9');
   assert.equal(fetchStub.calls[0].method, 'POST');
-  assert.match(fetchStub.calls[0].url, /news_type=news/);
-  assert.match(fetchStub.calls[0].url, /q=bitcoin/);
-  assert.match(fetchStub.calls[0].url, /websocket\/register/);
+  const url = new URL(fetchStub.calls[0].url);
+  assert.equal(url.pathname, '/api/2/websocket/register/news');
+  assert.equal(url.searchParams.get('q'), 'bitcoin');
+  assert.ok(!url.searchParams.has('news_type'), 'news_type must not be sent');
 });
 
 test('websocketFetch GETs the fetch endpoint', async () => {
@@ -456,7 +457,7 @@ test('websocketFetch returns one flat entry per registered query', async () => {
     registration_id: 'reg-9',
     active_clients: 2,
     last_used: '2026-11-20T10:15:00Z',
-    news_type: 'news',
+    stream_type: 'news',
     query: { q: 'pizza' },
   };
   const fetchStub = stubFetch([
@@ -492,33 +493,45 @@ test('the WebSocket class delegates management calls to the client', async () =>
   ]);
   const FakeWebSocket = fakeWebSocketFactory(() => {});
   const ws = new NewsDataApiWebSocket(wsClient(fetchStub), { WebSocket: FakeWebSocket });
-  const res = await ws.websocketRegister({ q: 'x' });
+  const res = await ws.websocketRegisterNews({ q: 'x' });
   assert.equal(res.results.registration_id, 'reg-7');
+});
+
+test('the WebSocket class register methods call the matching client method', async () => {
+  const calls = [];
+  const client = {
+    websocketRegisterNews: async (params) => { calls.push(['news', params]); return 'news'; },
+    websocketRegisterMarket: async (params) => { calls.push(['market', params]); return 'market'; },
+  };
+  const ws = new NewsDataApiWebSocket(client, { WebSocket: fakeWebSocketFactory(() => {}) });
+  assert.equal(await ws.websocketRegisterNews({ q: 'x' }), 'news');
+  assert.equal(await ws.websocketRegisterMarket({ market_id: 'aapl-us-vy' }), 'market');
+  assert.deepEqual(calls, [['news', { q: 'x' }], ['market', { market_id: 'aapl-us-vy' }]]);
 });
 
 // ---- API version 2 ------------------------------------------------------
 // The real-time service moved to API version 2: the management endpoints sit
-// under /2/, `news_type` names the v2 news feed, and a registration takes the
-// v2 filter vocabulary only.
+// under /2/ and a registration takes the v2 filter vocabulary only.
 
 test('the management endpoints are under API version 2', async () => {
   const cases = [
-    [(c) => c.websocketRegister({ q: 'x' }), '2/websocket/register'],
+    [(c) => c.websocketRegisterNews({ q: 'x' }), '2/websocket/register/news'],
+    [(c) => c.websocketRegisterMarket({ market_id: 'aapl-us-vy' }), '2/websocket/register/market'],
     [(c) => c.websocketFetch(), '2/websocket/fetch'],
     [(c) => c.websocketDelete('reg-1'), '2/websocket/delete'],
   ];
   for (const [call, path] of cases) {
     const fetchStub = stubFetch([mockResponse(200, { status: 'success' })]);
     await call(wsClient(fetchStub));
-    assert.ok(fetchStub.calls[0].url.includes(path), `${path}: ${fetchStub.calls[0].url}`);
+    assert.equal(new URL(fetchStub.calls[0].url).pathname, `/api/${path}`);
   }
 });
 
-test('websocketRegister accepts the v2 filter names', async () => {
+test('websocketRegisterNews accepts the v2 filter names', async () => {
   const fetchStub = stubFetch([
     mockResponse(200, { status: 'success', results: { registration_id: 'reg-1' } }),
   ]);
-  await wsClient(fetchStub).websocketRegister({
+  await wsClient(fetchStub).websocketRegisterNews({
     q_in_meta: 'crypto',
     exclude_country: 'us',
     source_url: 'bbc.com',
@@ -537,7 +550,7 @@ test('websocketRegister accepts the v2 filter names', async () => {
   assert.match(url, /exclude_field=description/);
 });
 
-test('websocketRegister rejects the v1 filter names', async () => {
+test('websocketRegisterNews rejects the v1 filter names', async () => {
   const retired = [
     { qInTitle: 'x' }, { qInMeta: 'x' }, { excludecountry: 'us' },
     { excludecategory: 'tech' }, { excludelanguage: 'en' }, { domain: 'bbc' },
@@ -549,60 +562,210 @@ test('websocketRegister rejects the v1 filter names', async () => {
   for (const params of retired) {
     const name = Object.keys(params)[0];
     await assert.rejects(
-      wsClient().websocketRegister(params),
+      wsClient().websocketRegisterNews(params),
       NewsdataValidationError,
       `${name} is no longer a register filter`,
     );
   }
 });
 
-test('websocketRegister rejects a v1 name passed through rawQuery', async () => {
+test('websocketRegisterNews rejects a v1 name passed through rawQuery', async () => {
   await assert.rejects(
-    wsClient().websocketRegister({ rawQuery: 'qInTitle=pizza' }),
+    wsClient().websocketRegisterNews({ rawQuery: 'qInTitle=pizza' }),
     NewsdataValidationError,
   );
 });
 
-test('websocketRegister keeps the v2 source_url mutex group', async () => {
+test('websocketRegisterNews keeps the v2 source_url mutex group', async () => {
   await assert.rejects(
-    wsClient().websocketRegister({
+    wsClient().websocketRegisterNews({
       source_url: 'a.com', exclude_source_url: 'b.com',
     }),
     NewsdataValidationError,
   );
 });
 
-test('websocketRegister rejects the date and paging filters', async () => {
+test('websocketRegisterNews rejects the date and paging filters', async () => {
   for (const params of [{ from_date: '2026-01-01' }, { page: 'p2' }, { sort: 'relevance' }]) {
     await assert.rejects(
-      wsClient().websocketRegister(params),
+      wsClient().websocketRegisterNews(params),
       NewsdataValidationError,
       `${Object.keys(params)[0]} does not apply to a standing query`,
     );
   }
 });
 
-test('websocketRegister rejects news_type: the client sets it', async () => {
+test('websocketRegisterNews rejects a caller-supplied news_type', async () => {
   const fetchStub = stubFetch([]);
-  await assert.rejects(
-    wsClient(fetchStub).websocketRegister({ q: 'x', news_type: 'market' }),
-    NewsdataValidationError,
-  );
-  await assert.rejects(
-    wsClient(fetchStub).websocketRegister({ rawQuery: 'q=x&news_type=market' }),
-    NewsdataValidationError,
-  );
+  for (const newsType of ['news', 'market']) {
+    await assert.rejects(
+      wsClient(fetchStub).websocketRegisterNews({ q: 'x', news_type: newsType }),
+      NewsdataValidationError,
+    );
+    await assert.rejects(
+      wsClient(fetchStub).websocketRegisterNews({ rawQuery: `q=x&news_type=${newsType}` }),
+      NewsdataValidationError,
+    );
+  }
   assert.equal(fetchStub.calls.length, 0, 'nothing may be sent');
 });
 
-test('websocketRegister with rawQuery sends its parameters plus news_type=news', async () => {
+test('websocketRegisterNews sends the parameters of rawQuery', async () => {
   const fetchStub = stubFetch([
     mockResponse(200, { status: 'success', results: { registration_id: 'reg-1' } }),
   ]);
-  await wsClient(fetchStub).websocketRegister({ rawQuery: 'q=bitcoin&language=en' });
+  await wsClient(fetchStub).websocketRegisterNews({ rawQuery: 'q=bitcoin&language=en' });
   const { url, method } = fetchStub.calls[0];
   assert.equal(method, 'POST');
   assert.match(url, /q=bitcoin/);
   assert.match(url, /language=en/);
-  assert.match(url, /news_type=news/);
+});
+
+// ---- market registrations -------------------------------------------------
+// websocketRegisterMarket registers against the market feed: it takes the
+// market() filters that apply to a standing query (market_id included; no
+// category, exclude_category or region) and POSTs to /2/websocket/register/market.
+
+const registered = () => mockResponse(200, { status: 'success', results: { registration_id: 'reg-1' } });
+
+test('websocketRegisterMarket POSTs market_id to /2/websocket/register/market and sends no news_type', async () => {
+  const fetchStub = stubFetch([registered()]);
+  const res = await wsClient(fetchStub).websocketRegisterMarket({
+    market_id: ['aapl-us-vy', 'msft-us-vy'],
+    language: 'en',
+  });
+  assert.equal(res.results.registration_id, 'reg-1');
+  const { url, method } = fetchStub.calls[0];
+  assert.equal(method, 'POST');
+  assert.equal(new URL(url).pathname, '/api/2/websocket/register/market');
+  const query = new URL(url).searchParams;
+  assert.ok(!query.has('news_type'), 'news_type must not be sent');
+  assert.equal(query.get('market_id'), 'aapl-us-vy,msft-us-vy');
+  assert.equal(query.get('language'), 'en');
+});
+
+test('websocketRegisterNews sends its filters', async () => {
+  const fetchStub = stubFetch([registered()]);
+  await wsClient(fetchStub).websocketRegisterNews({ q: 'bitcoin', category: 'business' });
+  const query = new URL(fetchStub.calls[0].url).searchParams;
+  assert.equal(query.get('q'), 'bitcoin');
+  assert.equal(query.get('category'), 'business');
+});
+
+test('websocketRegisterMarket accepts and sends every market filter', async () => {
+  const names = [
+    'q', 'q_in_title', 'q_in_meta', 'country', 'exclude_country', 'language',
+    'exclude_language', 'source_url', 'exclude_source_url', 'source_priority',
+    'timezone', 'content', 'image', 'video', 'remove_duplicate', 'tag',
+    'sentiment', 'sentiment_score', 'organization', 'market_id', 'creator',
+    'datatype', 'exclude_field',
+  ];
+  const booleans = ['content', 'image', 'video', 'remove_duplicate'];
+  for (const name of names) {
+    const params = { [name]: booleans.includes(name) ? true : 'x' };
+    // sentiment_score requires sentiment
+    if (name === 'sentiment_score') Object.assign(params, { sentiment: 'positive', sentiment_score: 0.5 });
+    const fetchStub = stubFetch([registered()]);
+    await wsClient(fetchStub).websocketRegisterMarket(params);
+    const query = new URL(fetchStub.calls[0].url).searchParams;
+    assert.ok(query.has(name), `${name} was not sent`);
+  }
+});
+
+test('websocketRegisterMarket rejects category, exclude_category and region', async () => {
+  for (const name of ['category', 'exclude_category', 'region']) {
+    const fetchStub = stubFetch([]);
+    await assert.rejects(
+      wsClient(fetchStub).websocketRegisterMarket({ market_id: 'aapl-us-vy', [name]: 'business' }),
+      (err) => err instanceof NewsdataValidationError && err.param === name,
+      `${name} is not a market filter`,
+    );
+    await assert.rejects(
+      wsClient(fetchStub).websocketRegisterMarket({ rawQuery: `market_id=aapl-us-vy&${name}=business` }),
+      (err) => err instanceof NewsdataValidationError && err.param === name,
+      `${name} is not a market filter in rawQuery`,
+    );
+    assert.equal(fetchStub.calls.length, 0, `${name}: nothing may be sent`);
+  }
+});
+
+test('an unsupported filter error names the register endpoint', async () => {
+  const fetchStub = stubFetch([]);
+  await assert.rejects(
+    wsClient(fetchStub).websocketRegisterMarket({ market_id: 'aapl-us-vy', category: 'business' }),
+    (err) => err.message === 'Unsupported parameter for the websocket_register_market endpoint: category',
+  );
+  await assert.rejects(
+    wsClient(fetchStub).websocketRegisterNews({ market_id: 'aapl-us-vy' }),
+    (err) => err.message === 'Unsupported parameter for the websocket_register_news endpoint: market_id',
+  );
+  assert.equal(fetchStub.calls.length, 0, 'nothing may be sent');
+});
+
+test('websocketRegisterNews rejects market_id', async () => {
+  const fetchStub = stubFetch([]);
+  await assert.rejects(
+    wsClient(fetchStub).websocketRegisterNews({ market_id: 'aapl-us-vy' }),
+    (err) => err instanceof NewsdataValidationError && err.param === 'market_id',
+  );
+  await assert.rejects(
+    wsClient(fetchStub).websocketRegisterNews({ rawQuery: 'market_id=aapl-us-vy' }),
+    (err) => err instanceof NewsdataValidationError && err.param === 'market_id',
+  );
+  assert.equal(fetchStub.calls.length, 0, 'nothing may be sent');
+});
+
+test('websocketRegisterMarket rejects a caller-supplied news_type', async () => {
+  const fetchStub = stubFetch([]);
+  for (const newsType of ['news', 'market']) {
+    await assert.rejects(
+      wsClient(fetchStub).websocketRegisterMarket({ market_id: 'aapl-us-vy', news_type: newsType }),
+      NewsdataValidationError,
+    );
+    await assert.rejects(
+      wsClient(fetchStub).websocketRegisterMarket({ rawQuery: `market_id=aapl-us-vy&news_type=${newsType}` }),
+      NewsdataValidationError,
+    );
+  }
+  assert.equal(fetchStub.calls.length, 0, 'nothing may be sent');
+});
+
+test('websocketRegisterMarket sends the parameters of rawQuery', async () => {
+  const fetchStub = stubFetch([registered()]);
+  await wsClient(fetchStub).websocketRegisterMarket({ rawQuery: 'market_id=aapl-us-vy&language=en' });
+  const { url, method } = fetchStub.calls[0];
+  assert.equal(method, 'POST');
+  const query = new URL(url).searchParams;
+  assert.equal(query.get('market_id'), 'aapl-us-vy');
+  assert.equal(query.get('language'), 'en');
+});
+
+test('websocketRegisterMarket keeps the shared validation rules', async () => {
+  const rejected = [
+    { qInTitle: 'x' }, { prioritydomain: 'top' }, { from_date: '2026-01-01' },
+    { page: 'p2' }, { sort: 'relevance' },
+    { source_url: 'a.com', exclude_source_url: 'b.com' },
+    { sentiment_score: 0.5 },
+  ];
+  const fetchStub = stubFetch([]);
+  for (const params of rejected) {
+    await assert.rejects(
+      wsClient(fetchStub).websocketRegisterMarket(params),
+      NewsdataValidationError,
+      JSON.stringify(params),
+    );
+  }
+  assert.equal(fetchStub.calls.length, 0, 'nothing may be sent');
+});
+
+test('a resultless success envelope still succeeds on both register endpoints', async () => {
+  const cases = [
+    (c) => c.websocketRegisterNews({ q: 'x' }),
+    (c) => c.websocketRegisterMarket({ market_id: 'aapl-us-vy' }),
+  ];
+  for (const call of cases) {
+    const fetchStub = stubFetch([mockResponse(200, { status: 'success' })]);
+    const res = await call(wsClient(fetchStub));
+    assert.equal(res.status, 'success');
+  }
 });

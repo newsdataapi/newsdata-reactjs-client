@@ -182,8 +182,11 @@ so re-renders only re-fetch when the values change.
 ## Real-time news (WebSocket)
 
 The real-time service is part of API v2, so its articles and envelopes use the
-v2 layout. `useNewsStream` opens a real-time connection for a **registered
-query** and accumulates the matching articles. Register the query first — the
+v2 layout: a news registration streams articles laid out like `news()` results,
+a market registration articles laid out like `market()` results, with
+`market_id` and `ticker` and no `category` or `ai.region`. `useNewsStream`
+opens a real-time connection for a **registered query** and accumulates the
+matching articles. Register the query first — the
 returned `registration_id` identifies it from then on:
 
 ```jsx
@@ -197,7 +200,7 @@ function BitcoinTicker() {
 
   useEffect(() => {
     let cancelled = false;
-    client.websocketRegister({ q: 'bitcoin', language: 'en' })
+    client.websocketRegisterNews({ q: 'bitcoin', language: 'en' })
       .then(({ results }) => {
         if (!cancelled) setRegistrationId(results.registration_id);
       })
@@ -233,6 +236,9 @@ Registrations persist on the account — they are not tied to the component —
 and every plan allows only so many. Delete one you no longer need with
 `websocketDelete(registrationId)`.
 
+A runnable version is in [`examples/stream.jsx`](examples/stream.jsx); render it
+as `<App type="market" />` to stream a financial-market query instead.
+
 The hook returns `{ articles, latest, error, isConnected }`. Articles
 accumulate **newest first** and are capped at `maxArticles` (default 100) so a
 long-lived stream can't grow without bound; switching to another
@@ -250,15 +256,17 @@ const { articles, latest } = useNewsStream(registrationId, {
 ```
 
 `error` is set for a permanent rejection — bad API key or unknown `registration_id`,
-exhausted API credits, or too many simultaneous devices — which surfaces as `NewsdataWebSocketAuthError` and is **not** retried.
+missing market access (for a market registration), exhausted API credits, or
+too many simultaneous devices — which surfaces as `NewsdataWebSocketAuthError` and is **not** retried.
 
 When it refuses a connection, the server accepts the handshake, sends one error
 response — `{"status":"error","results":{"message":"…","code":"…"}}` — and
 closes. That response is never added to `articles`: it becomes the error,
 whose `message` is the server's explanation, `code` its error code and
 `responseBody` the whole response. Close code **1008** is permanent; its reason
-is the bare code: `Unauthorized` or `InvalidRequest` (bad key or unknown
-`registration_id`), `ApiLimitExceeded` or `ApiKeyLimitExceeded` (credits used
+is the bare code: `Unauthorized` or `InvalidRequest` (bad key, unknown
+`registration_id`, or no market access for a market registration),
+`ApiLimitExceeded` or `ApiKeyLimitExceeded` (credits used
 up), `DeviceLimitExceeded` (more than 5 devices on one `registration_id`).
 Every other close code — `1011` (server error) and `1013` (the client read too
 slowly) included — is transient and reconnects.
@@ -268,23 +276,42 @@ slowly) included — is transient and reconnects.
 Transient drops reconnect silently and leave `error` null.
 
 Managing registered queries goes through the client:
-`websocketRegister(params)`, `websocketFetch()`, and
-`websocketDelete(registrationId)`.
+`websocketRegisterNews(params)`, `websocketRegisterMarket(params)`,
+`websocketFetch()`, and `websocketDelete(registrationId)`.
 
-`websocketRegister` takes the same filter parameters as `news()`, under the
+`websocketRegisterNews` takes the same filter parameters as `news()`, under the
 same v2 names (`q`, `q_in_title`, `country`, `exclude_country`, `source_url`,
 `content`, `exclude_field`, `timezone`, …) — the date, paging and sorting
-filters, `id` and `url` don't apply to a standing query. Registering an
-identical query twice rejects with a `NewsdataApiError` whose `statusCode` is
-409; the existing id is at `err.responseBody.results.registration_id`.
+filters, `id` and `url` don't apply to a standing query.
+
+For financial-market news, `websocketRegisterMarket` takes the filters of
+`market()` the same way — `market_id` included (listing ids such as
+`aapl-us-vy`); `category`, `exclude_category` and `region` are not accepted and
+reject with a `NewsdataValidationError` before any request. It needs market
+access on your plan; without it the server answers 403, which rejects with a
+`NewsdataAuthError`:
+
+```js
+const { results } = await client.websocketRegisterMarket({ market_id: ['aapl-us-vy', 'msft-us-vy'] });
+```
+
+The original `websocketRegister` still registers a news query exactly as
+`websocketRegisterNews` does, but it is deprecated: the first call on a page
+logs a deprecation warning with `console.warn` (under Node it emits a
+`DeprecationWarning` with code `NEWSDATA_WEBSOCKET_REGISTER` instead), and it
+will be removed in a future release.
+
+Registering an identical query twice rejects with a `NewsdataApiError` whose
+`statusCode` is 409; the existing id is at
+`err.responseBody.results.registration_id`.
 
 `websocketFetch()` returns `results` as an array with one entry per query,
-carrying its `registration_id`, the filters it was registered with (`query`),
-how many devices are streaming it now (`active_clients`) and when one last
-connected (`last_used`, UTC). Once every registration the plan allows is in
-use, registering another rejects with a 429 `NewsdataRateLimitError` carrying
-the code `RegistrationLimitExceeded`; it is not retried, since only deleting a
-registration frees a slot.
+carrying its `registration_id`, its `stream_type` (`news` or `market`), the
+filters it was registered with (`query`), how many devices are streaming it now
+(`active_clients`) and when one last connected (`last_used`, UTC). Once every
+registration the plan allows is in use, registering another rejects with a 429
+`NewsdataRateLimitError` carrying the code `RegistrationLimitExceeded`; it is
+not retried, since only deleting a registration frees a slot.
 
 Outside React, use the same `NewsDataApiWebSocket` class the hook wraps:
 
@@ -399,8 +426,9 @@ registration slots, not credits, and is fixed by deleting a registration.
 ## Direct client access
 
 You can also use the underlying client without React. Its news and count
-methods take two opt-in modes; `sources()`, `sourcesApi()` and
-`websocketRegister()` return a single response and reject both:
+methods take two opt-in modes; `sources()`, `sourcesApi()`,
+`websocketRegisterNews()` and `websocketRegisterMarket()` return a single
+response and reject both:
 
 ```js
 import { NewsDataApiClient } from 'newsdataapi';

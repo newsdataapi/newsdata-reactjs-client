@@ -284,7 +284,7 @@ test('ApiKeyLimitExceeded raises the per-key error and does not retry', async ()
 test('RegistrationLimitExceeded keeps the base error and does not retry', async () => {
   const fetchStub = stubFetch([mockResponse(429, quotaBody('RegistrationLimitExceeded'))]);
   const client = new NewsDataApiClient('key', { fetch: fetchStub, maxRetries: 5, retryBackoff: 1 });
-  await assert.rejects(client.websocketRegister({ q: 'x' }), (err) => {
+  await assert.rejects(client.websocketRegisterNews({ q: 'x' }), (err) => {
     // Registration slots are not credits, so there is no dedicated subclass.
     assert.ok(err instanceof NewsdataRateLimitError);
     assert.ok(!(err instanceof NewsdataApiLimitExceededError));

@@ -17,7 +17,7 @@ import {
   NewsdataWebSocketError,
   NewsdataWebSocketAuthError,
 } from './errors.js';
-import { redactApiKey } from './client.js';
+import { redactApiKey, warnWebsocketRegisterDeprecated } from './client.js';
 
 /**
  * NewsData.io real-time WebSocket service.
@@ -29,7 +29,7 @@ import { redactApiKey } from './client.js';
  * const client = new NewsDataApiClient(apiKey);
  * const ws = new NewsDataApiWebSocket(client);
  *
- * const { results } = await ws.websocketRegister({ q: 'bitcoin' });
+ * const { results } = await ws.websocketRegisterNews({ q: 'bitcoin' });
  *
  * for await (const response of ws.stream(results.registration_id)) {
  *   for (const article of response.results) console.log(article.title);
@@ -117,9 +117,32 @@ export class NewsDataApiWebSocket {
 
   // ---- query management -------------------------------------------------
 
-  /** Register a real-time query. See NewsDataApiClient#websocketRegister. */
-  websocketRegister(params = {}) {
-    return this.#client.websocketRegister(params);
+  /**
+   * Register a real-time news query.
+   * See NewsDataApiClient#websocketRegisterNews.
+   */
+  websocketRegisterNews(params = {}) {
+    return this.#client.websocketRegisterNews(params);
+  }
+
+  /**
+   * Register a real-time financial-market query; needs market access on the
+   * plan. See NewsDataApiClient#websocketRegisterMarket.
+   */
+  websocketRegisterMarket(params = {}) {
+    return this.#client.websocketRegisterMarket(params);
+  }
+
+  /**
+   * Register a real-time news query, after reporting its deprecation once per
+   * page (or process). Takes exactly the parameters of websocketRegisterNews.
+   * @deprecated Use websocketRegisterNews() instead, or
+   *   websocketRegisterMarket() for market news. websocketRegister will be
+   *   removed in a future release.
+   */
+  async websocketRegister(params = {}) {
+    warnWebsocketRegisterDeprecated();
+    return this.#client.websocketRegisterNews(params);
   }
 
   /** List registered queries. See NewsDataApiClient#websocketFetch. */
@@ -149,7 +172,9 @@ export class NewsDataApiWebSocket {
   /**
    * Connect and yield each response for `registrationId` as it arrives.
    * Responses have `status`, `total_results` and `results` keys, and their
-   * articles carry the same v2 layout as `news()` results.
+   * articles carry the same v2 layout as `news()` results — or as `market()`
+   * results for a market registration (with `market_id` and `ticker`, no
+   * `category` or `ai.region`).
    *
    * @param {string} registrationId
    * @returns {AsyncGenerator<object>}
@@ -339,8 +364,9 @@ export class NewsDataApiWebSocket {
    *
    * On a refusal the server accepts the handshake, sends one error response
    * ({"status":"error","results":{"message":...,"code":...}}) and closes.
-   * Close 1008 is permanent: bad apikey or unknown registration_id
-   * (Unauthorized, InvalidRequest), exhausted credits (ApiLimitExceeded,
+   * Close 1008 is permanent: bad apikey, unknown registration_id, or no market
+   * access for a market registration (Unauthorized, InvalidRequest), exhausted
+   * credits (ApiLimitExceeded,
    * ApiKeyLimitExceeded), or too many devices on one registration_id
    * (DeviceLimitExceeded); the close reason is that bare code. Every other
    * close code — 1011 (server error), 1013 (the client read too slowly) — is
